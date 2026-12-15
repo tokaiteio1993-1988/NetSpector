@@ -715,13 +715,13 @@
   <section class="dropzone-container no-print">
     <div class="dropzone" id="dropzone">
       <h2>Selecciona o arrastra aquí tu carpeta de trabajo</h2>
-      <p>Mete en la carpeta tus resultados (<code>netdiscover.txt</code>, <code>nmap.txt</code> de red o por equipos, <code>ss.txt</code>, notas...) y NetSpector rellenará automáticamente el informe y la topografía de red.</p>
+      <p>Mete en la carpeta tus resultados (<code>netdiscover.txt</code>, <code>nmap.txt</code>, reportes de <strong>OWASP ZAP (ZAPROXY)</strong> y <strong>Burp Suite</strong> en <code>.xml</code>, <code>.json</code>, <code>.html</code> o <code>.txt</code>, <code>ss.txt</code>...) y NetSpector adaptará automáticamente el informe.</p>
       <div class="dropzone-buttons">
         <button class="btn btn-primary" id="btnBrowseFolder">Elegir Carpeta del Equipo</button>
-        <button class="btn" id="btnBrowseFiles">Elegir Archivos TXT Sueltos</button>
+        <button class="btn" id="btnBrowseFiles">Elegir Archivos Sueltos</button>
       </div>
       <input type="file" id="inputFolder" class="file-input-hidden" webkitdirectory directory multiple>
-      <input type="file" id="inputFiles" class="file-input-hidden" multiple accept=".txt,.log,.out,.md">
+      <input type="file" id="inputFiles" class="file-input-hidden" multiple accept=".txt,.log,.out,.md,.xml,.json,.html,.htm">
     </div>
   </section>
 
@@ -1151,6 +1151,7 @@
       inventarioInfra: [],
       equipos: [],
       resumenRed: { rango: "Segmento local", subredes: [], totalEquipos: 0, equiposConPuertos: 0, totalPuertos: 0 },
+      webConsolidado: { activo: false, sitios: [], hosts: [], herramientas: [], hallazgosWeb: [], controlesWebSec: null, resumenWeb: "" },
       controles: [],
       hallazgos: [],
       herramientas: [],
@@ -1893,9 +1894,769 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
       return sockets;
     }
 
+    function stripHtmlTags(text) {
+      if (!text) return "";
+      let s = String(text);
+      s = s.replace(/<\s*(?:br|\/p|\/div|\/li|\/tr|\/h\d)\s*\/?>/gi, "\n");
+      s = s.replace(/<\s*li[^>]*>/gi, "• ");
+      s = s.replace(/<[^>]+>/g, " ");
+      const txtArea = document.createElement("textarea");
+      txtArea.innerHTML = s;
+      s = txtArea.value;
+      return s
+        .split(/\r?\n/)
+        .map(l => l.replace(/[ \t]+/g, " ").trim())
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+    }
+
+    function mapWebRisk(riskStr, riskCode = null) {
+      if (riskCode !== null && riskCode !== undefined && /^\d+$/.test(String(riskCode).trim())) {
+        const rc = parseInt(String(riskCode).trim(), 10);
+        if (rc >= 4) return "Crítica";
+        if (rc === 3) return "Alta";
+        if (rc === 2) return "Media";
+        if (rc === 1) return "Baja";
+        return "Informativa";
+      }
+      const r = String(riskStr || "").toLowerCase();
+      if (r.includes("crit") || r.includes("crít")) return "Crítica";
+      if (r.includes("high") || r.includes("alta") || r.includes("alto")) return "Alta";
+      if (r.includes("med")) return "Media";
+      if (r.includes("low") || r.includes("baja") || r.includes("bajo")) return "Baja";
+      if (r.includes("info") || r.includes("falso") || r.includes("false")) return "Informativa";
+      return "Media";
+    }
+
+    function mapWebConfidence(confStr) {
+      const c = String(confStr || "").trim().toLowerCase();
+      if (["3", "high", "certain", "alta", "confirmada"].includes(c)) return "Alta / Confirmada";
+      if (["2", "medium", "firm", "media", "firme"].includes(c)) return "Media / Firme";
+      if (["1", "low", "tentative", "baja", "tentativa"].includes(c)) return "Baja / Tentativa";
+      return confStr || "Media";
+    }
+
+    function extractHostPortUrl(urlStr, defaultHost = "", defaultPort = null, defaultSsl = false) {
+      const u = String(urlStr || "").trim();
+      if (/^https?:\/\//i.test(u)) {
+        try {
+          const parsed = new URL(u);
+          const isSsl = parsed.protocol.toLowerCase() === "https:";
+          const host = parsed.hostname || defaultHost;
+          const port = parsed.port ? parseInt(parsed.port, 10) : (defaultPort ? parseInt(defaultPort, 10) : (isSsl ? 443 : 80));
+          const baseUrl = `${parsed.protocol}//${parsed.host}`;
+          return { host, port, ssl: isSsl, url: baseUrl };
+        } catch (e) {}
+      }
+      const isSsl = Boolean(defaultSsl);
+      const port = (defaultPort && /^\d+$/.test(String(defaultPort))) ? parseInt(defaultPort, 10) : (isSsl ? 443 : 80);
+      const scheme = isSsl ? "https" : "http";
+      const host = defaultHost || u;
+      const baseUrl = host ? ((port !== 80 && port !== 443) ? `${scheme}://${host}:${port}` : `${scheme}://${host}`) : "";
+      return { host, port, ssl: isSsl, url: baseUrl };
+    }
+
+    function isOwnNetSpectorHtml(fileName, content) {
+      const n = String(fileName || "").toLowerCase();
+      if (["netspector.html", "informe.html", "salida.html"].includes(n) || n.startsWith("informe_")) return true;
+      if (!content) return false;
+      if (content.includes('<header class="brand-bar">') || content.includes("NetSpector - Suite") || content.includes('id="reportContent"')) return true;
+      return false;
+    }
+
+    const NOISE_WEB_DOMAINS = [
+      "zaproxy.org",
+      "owasp.org",
+      "mitre.org",
+      "w3.org",
+      "cve.org",
+      "github.com",
+      "checkmarx.com",
+      "portswigger.net",
+      "mozilla.org",
+      "mozilla.com",
+      "firefox.com",
+      "googleapis.com",
+      "gstatic.com",
+      "digicert.com",
+      "letsencrypt.org"
+    ];
+
+    function isZapReport(fileName, content) {
+      if (isOwnNetSpectorHtml(fileName, content)) return false;
+      const n = String(fileName || "").toLowerCase();
+      if (n.includes("zaproxy") || n.includes("owasp-zap") || n.includes("owasp_zap") || /(?:^|[_\-\s])zap\d*(?:[_\-\s.]|$)/.test(n)) return true;
+      if (content.includes("<OWASPZAPReport") || content.includes('"@programName": "ZAP"') || content.includes('"@programName":"ZAP"')) return true;
+      if (content.includes('class="zap-logo"') || content.includes("ZAP Versión:") || content.includes("ZAP Version:") || content.includes('class="alerts--site-li"')) return true;
+      if (content.includes("ZAP Scanning Report") || content.includes("OWASP ZAP") || (content.includes("Checkmarx") && content.includes("ZAP"))) return true;
+      if (content.includes("<alertitem>") && content.includes("<riskcode>")) return true;
+      return false;
+    }
+
+    function isBurpReport(fileName, content) {
+      if (isOwnNetSpectorHtml(fileName, content)) return false;
+      const n = String(fileName || "").toLowerCase();
+      if (n.includes("burp")) return true;
+      if (content.includes("<issues") && content.includes("burpVersion")) return true;
+      if (content.includes("<issue>") && content.includes("<issueBackground>") && content.includes("<remediationBackground>")) return true;
+      if (content.includes("Burp Suite") && (content.includes("Issue background") || content.includes("Issue remediation") || content.includes("Vulnerability classifications"))) return true;
+      return false;
+    }
+
+    function parseZapReport(content, fileName = "") {
+      const res = {
+        herramienta: "OWASP ZAP",
+        archivo: fileName,
+        version: "2.x",
+        fecha: "",
+        sitios: [],
+        hosts: [],
+        alertas: []
+      };
+
+      const txtStrip = String(content || "").trimStart();
+
+      // 1. Formato JSON de ZAP
+      if (txtStrip.startsWith("{") && (content.includes('"@programName"') || content.includes('"alerts"') || content.includes('"site"'))) {
+        try {
+          const data = JSON.parse(txtStrip);
+          res.version = String(data["@version"] || data.version || "2.x");
+          res.fecha = String(data["@generated"] || data.generated || "");
+          let sites = data.site || [];
+          if (!Array.isArray(sites)) sites = [sites];
+          for (let st of sites) {
+            const sName = st["@name"] || st.name || "";
+            const sHost = st["@host"] || st.host || "";
+            const sPort = st["@port"] || st.port || "";
+            const sSsl = String(st["@ssl"] || st.ssl || "").toLowerCase() === "true";
+            const hp = extractHostPortUrl(sName, sHost, sPort, sSsl);
+            if (hp.url && !res.sitios.includes(hp.url)) res.sitios.push(hp.url);
+            if (hp.host) res.hosts.push(hp);
+
+            for (let al of (st.alerts || [])) {
+              const titulo = String(al.name || al.alert || "Alerta Web ZAP").trim();
+              const sev = mapWebRisk(al.riskdesc || "", al.riskcode);
+              const conf = mapWebConfidence(al.confidence);
+              const cweRaw = String(al.cweid || "").trim();
+              const cwe = (/^\d+$/.test(cweRaw) && parseInt(cweRaw, 10) > 0) ? `CWE-${cweRaw}` : ND;
+              const desc = stripHtmlTags(al.desc || "");
+              const sol = stripHtmlTags(al.solution || "");
+              let insts = al.instances || [];
+              if (!Array.isArray(insts)) insts = [insts];
+              const uris = [];
+              const evids = [];
+              for (let ins of insts) {
+                const uI = String(ins.uri || "").trim();
+                const mI = String(ins.method || "").trim();
+                const prm = String(ins.param || "").trim();
+                const ev = String(ins.evidence || ins.attack || "").trim();
+                let etiq = mI ? `${mI} ${uI}` : uI;
+                if (prm) etiq += ` (param: ${prm})`;
+                if (etiq && !uris.includes(etiq)) uris.push(etiq);
+                if (ev && !evids.includes(ev)) evids.push(ev);
+              }
+              if (uris.length === 0 && hp.url) uris.push(hp.url);
+              res.alertas.push({
+                titulo,
+                severidad: sev,
+                confianza: conf,
+                cwe,
+                descripcion: desc,
+                recomendacion: sol,
+                uris,
+                evidencia: evids.length > 0 ? evids.slice(0, 3).join(" | ") : (uris[0] || hp.url),
+                origen: "OWASP ZAP"
+              });
+            }
+          }
+          if (res.alertas.length > 0 || res.sitios.length > 0) return res;
+        } catch (e) {}
+      }
+
+      // 2. Formato XML de ZAP (<OWASPZAPReport> o <alertitem>)
+      if (content.includes("<OWASPZAPReport") || content.includes("<alertitem>")) {
+        const mVer = content.match(/version="([^"]+)"/);
+        if (mVer) res.version = mVer[1].trim();
+        const mGen = content.match(/generated="([^"]+)"/);
+        if (mGen) res.fecha = mGen[1].trim();
+
+        const siteRegex = /<site\b([^>]*)>([\s\S]*?)<\/site>/gi;
+        let mSite;
+        while ((mSite = siteRegex.exec(content)) !== null) {
+          const attrs = mSite[1];
+          const siteBody = mSite[2];
+          const sName = (attrs.match(/name="([^"]*)"/) || [])[1] || "";
+          const sHost = (attrs.match(/host="([^"]*)"/) || [])[1] || "";
+          const sPort = (attrs.match(/port="([^"]*)"/) || [])[1] || "";
+          const sSsl = ((attrs.match(/ssl="([^"]*)"/) || [])[1] || "").toLowerCase() === "true";
+          const hp = extractHostPortUrl(sName, sHost, sPort, sSsl);
+          if (hp.url && !res.sitios.includes(hp.url)) res.sitios.push(hp.url);
+          if (hp.host) res.hosts.push(hp);
+
+          const alertRegex = /<alertitem>([\s\S]*?)<\/alertitem>/gi;
+          let mAl;
+          while ((mAl = alertRegex.exec(siteBody)) !== null) {
+            const ab = mAl[1];
+            const getTag = (t) => {
+              const m = ab.match(new RegExp(`<${t}>([\\s\\S]*?)<\\/${t}>`, "i"));
+              return m ? m[1].trim() : "";
+            };
+            const titulo = stripHtmlTags(getTag("alert") || getTag("name") || "Alerta Web ZAP");
+            const rcode = getTag("riskcode");
+            const rdesc = stripHtmlTags(getTag("riskdesc"));
+            const sev = mapWebRisk(rdesc, rcode);
+            const conf = mapWebConfidence(getTag("confidence"));
+            const cweRaw = getTag("cweid");
+            const cwe = (/^\d+$/.test(cweRaw) && parseInt(cweRaw, 10) > 0) ? `CWE-${cweRaw}` : ND;
+            const desc = stripHtmlTags(getTag("desc"));
+            const sol = stripHtmlTags(getTag("solution"));
+
+            const uris = [];
+            const evids = [];
+            const instRegex = /<instance>([\s\S]*?)<\/instance>/gi;
+            let mIns;
+            let foundInst = false;
+            while ((mIns = instRegex.exec(ab)) !== null) {
+              foundInst = true;
+              const ib = mIns[1];
+              const getITag = (t) => {
+                const m = ib.match(new RegExp(`<${t}>([\\s\\S]*?)<\\/${t}>`, "i"));
+                return m ? m[1].trim() : "";
+              };
+              const uI = stripHtmlTags(getITag("uri"));
+              const mI = stripHtmlTags(getITag("method"));
+              const prm = stripHtmlTags(getITag("param"));
+              const ev = stripHtmlTags(getITag("evidence") || getITag("attack"));
+              let etiq = mI ? `${mI} ${uI}`.trim() : uI;
+              if (prm) etiq += ` (param: ${prm})`;
+              if (etiq && !uris.includes(etiq)) uris.push(etiq);
+              if (ev && !evids.includes(ev)) evids.push(ev);
+            }
+            if (!foundInst) {
+              const uSingle = stripHtmlTags(getTag("uri"));
+              const prmSingle = stripHtmlTags(getTag("param"));
+              const evSingle = stripHtmlTags(getTag("evidence") || getTag("attack"));
+              if (uSingle) uris.push(prmSingle ? `${uSingle} (param: ${prmSingle})` : uSingle);
+              if (evSingle) evids.push(evSingle);
+            }
+            if (uris.length === 0 && hp.url) uris.push(hp.url);
+            res.alertas.push({
+              titulo,
+              severidad: sev,
+              confianza: conf,
+              cwe,
+              descripcion: desc,
+              recomendacion: sol,
+              uris,
+              evidencia: evids.length > 0 ? evids.slice(0, 3).join(" | ") : (uris[0] || hp.url),
+              origen: "OWASP ZAP"
+            });
+          }
+        }
+        if (res.alertas.length > 0 || res.sitios.length > 0) return res;
+      }
+
+      // 3. Formato HTML (ZAP 2.12 - 2.17+ Modern/Original Theme y Clásico) o Markdown / Texto
+      const mVerHtml = content.match(/ZAP\s+(?:Versión|Version)\s*:\s*([\d.]+)/i);
+      if (mVerHtml) res.version = mVerHtml[1].trim();
+      const mGenHtml = content.match(/<span>\s*on\s+([^<]+)<\/span>/i);
+      if (mGenHtml) res.fecha = mGenHtml[1].trim();
+
+      const siteSpanRegex = /<span\s+class="site">\s*(https?:\/\/[^<\s]+)\s*<\/span>/gi;
+      let mSiteSpan;
+      while ((mSiteSpan = siteSpanRegex.exec(content)) !== null) {
+        const uSite = mSiteSpan[1].trim().replace(/[.,;:]+$/, "");
+        if (NOISE_WEB_DOMAINS.some(d => uSite.toLowerCase().includes(d))) continue;
+        const hp = extractHostPortUrl(uSite);
+        if (hp.url && !res.sitios.includes(hp.url)) {
+          res.sitios.push(hp.url);
+          if (hp.host) res.hosts.push(hp);
+        }
+      }
+
+      // Mapa de CWE desde el Apéndice (<li id="alert-type-X"> ... CWE ID)
+      const appendixCwe = {};
+      const appRegex = /<li\s+id="(alert-type-\d+)">([\s\S]*?)<\/li>\s*(?=<li\s+id="alert-type-|<\/ol>)/gi;
+      let mApp;
+      while ((mApp = appRegex.exec(content)) !== null) {
+        const atId = `#${mApp[1]}`;
+        const appBody = mApp[2];
+        const mCweApp = appBody.match(/CWE\s*ID\s*<\/th>\s*<td[^>]*>[\s\S]*?(\d+)/i);
+        if (mCweApp) appendixCwe[atId] = `CWE-${mCweApp[1]}`;
+      }
+
+      // 3A. Estructura de alertas de ZAP 2.12 - 2.17+ (<section class="alerts" id="alerts"> -> <li id="alerts--risk-X-confidence-Y">)
+      if (content.includes('<section class="alerts"') || content.includes('id="alerts--risk-')) {
+        const rcRegex = /<li\s+id="alerts--risk-(\d+)-confidence-(\d+)">([\s\S]*?)(?=<li\s+id="alerts--risk-|<\/section>|$)/gi;
+        let mRc;
+        while ((mRc = rcRegex.exec(content)) !== null) {
+          const rcode = mRc[1];
+          const ccode = mRc[2];
+          const rcBody = mRc[3];
+          const mRl = rcBody.match(/<span\s+class="risk-level">([^<]+)<\/span>/i);
+          const mCl = rcBody.match(/<span\s+class="confidence-level">([^<]+)<\/span>/i);
+          const sev = mapWebRisk(mRl ? mRl[1] : "", rcode);
+          const conf = mapWebConfidence(mCl ? mCl[1] : ccode);
+
+          const sbRegex = /<li\s+class="alerts--site-li">([\s\S]*?)(?=<li\s+class="alerts--site-li">|$)/gi;
+          let siteBlocks = [];
+          let mSb;
+          while ((mSb = sbRegex.exec(rcBody)) !== null) {
+            siteBlocks.push(mSb[1]);
+          }
+          if (siteBlocks.length === 0) siteBlocks.push(rcBody);
+
+          for (let sb of siteBlocks) {
+            const mSt = sb.match(/<span\s+class="site">\s*([^<]+)\s*<\/span>/i);
+            const siteUrl = mSt ? mSt[1].trim() : (res.sitios[0] || "");
+            if (siteUrl && NOISE_WEB_DOMAINS.some(d => siteUrl.toLowerCase().includes(d))) continue;
+
+            const h5Regex = /<h5>\s*<a[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>\s*(?:<span>[^<]*<\/span>)?\s*<\/h5>([\s\S]*?)(?=<h5>|$)/gi;
+            let mH5;
+            while ((mH5 = h5Regex.exec(sb)) !== null) {
+              const aref = mH5[1].trim();
+              const titulo = stripHtmlTags(mH5[2]);
+              const instBlock = mH5[3];
+              if (!titulo) continue;
+
+              const uris = [];
+              const reqRegex = /<span\s+class="request-method-n-url">([\s\S]*?)<\/span>/gi;
+              let mReq;
+              while ((mReq = reqRegex.exec(instBlock)) !== null) {
+                const uReq = stripHtmlTags(mReq[1]);
+                if (uReq && !uris.includes(uReq)) uris.push(uReq);
+              }
+
+              const getRow = (labelPattern) => {
+                const m = instBlock.match(new RegExp(`<th[^>]*>\\s*(?:${labelPattern})\\s*<\\/th>\\s*<td[^>]*>([\\s\\S]*?)<\\/td>`, "i"));
+                return m ? m[1] : "";
+              };
+
+              const desc = stripHtmlTags(getRow("Alert description|Description|Descripción"));
+              const sol = stripHtmlTags(getRow("Solution|Solución"));
+              const prm = stripHtmlTags(getRow("Parameter|Parámetro"));
+              const atk = stripHtmlTags(getRow("Attack|Ataque"));
+              const evd = stripHtmlTags(getRow("Evidence|Evidencia"));
+
+              const mCweTag = instBlock.match(/CWE-(\d+)/i);
+              const cwe = mCweTag ? `CWE-${mCweTag[1]}` : (appendixCwe[aref] || ND);
+
+              const evidParts = [];
+              if (prm) evidParts.push(`Parámetro: ${prm}`);
+              if (atk) evidParts.push(`Ataque: ${atk}`);
+              if (evd) evidParts.push(`Evidencia: ${evd}`);
+
+              res.alertas.push({
+                titulo,
+                severidad: sev,
+                confianza: conf,
+                cwe,
+                descripcion: desc || "Alerta identificada durante el análisis con OWASP ZAP.",
+                recomendacion: sol || "Revisar y aplicar las recomendaciones de seguridad web para este control.",
+                uris: uris.length > 0 ? uris : [siteUrl || ND],
+                evidencia: evidParts.length > 0 ? evidParts.join(" | ") : (uris[0] || siteUrl || ND),
+                origen: "OWASP ZAP"
+              });
+            }
+          }
+        }
+        if (res.alertas.length > 0) return res;
+      }
+
+      // 3B. Fallback para tablas resumen HTML de ZAP (<table class="alert-type-counts-table">)
+      if (res.alertas.length === 0 && content.includes('class="alert-type-counts-table"')) {
+        const sumRowRegex = /<th\s+scope="row">\s*<a\s+href="(#alert-type-\d+)">([\s\S]*?)<\/a>\s*<\/th>\s*<td\s+class="risk-level">([\s\S]*?)<\/td>/gi;
+        let mRow;
+        while ((mRow = sumRowRegex.exec(content)) !== null) {
+          const aref = mRow[1];
+          const titulo = stripHtmlTags(mRow[2]);
+          const sev = mapWebRisk(stripHtmlTags(mRow[3]));
+          res.alertas.push({
+            titulo,
+            severidad: sev,
+            confianza: "Media",
+            cwe: appendixCwe[aref] || ND,
+            descripcion: "Alerta registrada en el resumen de tipos de alerta de OWASP ZAP.",
+            recomendacion: "Consultar el apéndice de referencias CWE/OWASP y aplicar la mitigación correspondiente.",
+            uris: res.sitios.length > 0 ? [res.sitios[0]] : [ND],
+            evidencia: res.sitios[0] || ND,
+            origen: "OWASP ZAP"
+          });
+        }
+        if (res.alertas.length > 0) return res;
+      }
+
+      if (res.sitios.length === 0) {
+        const urlMatches = content.match(/https?:\/\/[^\s"'<>)\]]+/g) || [];
+        for (let uRaw of urlMatches) {
+          const uCand = uRaw.replace(/[.,;:]+$/, "");
+          if (NOISE_WEB_DOMAINS.some(d => uCand.toLowerCase().includes(d))) continue;
+          const hp = extractHostPortUrl(uCand);
+          if (hp.url && !res.sitios.includes(hp.url)) {
+            res.sitios.push(hp.url);
+            if (hp.host) res.hosts.push(hp);
+          }
+        }
+      }
+
+      const tblRegex = /<th[^>]*>\s*(High|Medium|Low|Informational|Alto|Medio|Bajo|Informativo)\s*(?:\([^)]*\))?\s*<\/th>\s*<th[^>]*>([\s\S]*?)<\/th>([\s\S]*?)(?=<table|<th[^>]*>\s*(?:High|Medium|Low|Informational|Alto|Medio|Bajo|Informativo)|<\/body>|$)/gi;
+      let mTbl;
+      while ((mTbl = tblRegex.exec(content)) !== null) {
+        const riesgoRaw = mTbl[1];
+        const titulo = stripHtmlTags(mTbl[2]);
+        const bloqueHtml = mTbl[3];
+        if (!titulo || ["alert", "alerta", "risk", "riesgo", "number of offences"].includes(titulo.toLowerCase())) continue;
+        const sev = mapWebRisk(riesgoRaw);
+        const mDesc = bloqueHtml.match(/(?:Description|Descripción)\s*<\/t[dh]>\s*<td[^>]*>([\s\S]*?)<\/td>/i);
+        const mSol = bloqueHtml.match(/(?:Solution|Solución)\s*<\/t[dh]>\s*<td[^>]*>([\s\S]*?)<\/td>/i);
+        const mCwe = bloqueHtml.match(/CWE Id\s*<\/t[dh]>\s*<td[^>]*>\s*(\d+)/i);
+        const urisHtml = [];
+        const urlRowRegex = /(?:URL|URI)\s*<\/t[dh]>\s*<td[^>]*>([\s\S]*?)<\/td>/gi;
+        let mU;
+        while ((mU = urlRowRegex.exec(bloqueHtml)) !== null) {
+          const uCl = stripHtmlTags(mU[1]);
+          if (uCl && !urisHtml.includes(uCl)) urisHtml.push(uCl);
+        }
+        res.alertas.push({
+          titulo,
+          severidad: sev,
+          confianza: "Media",
+          cwe: mCwe ? `CWE-${mCwe[1]}` : ND,
+          descripcion: mDesc ? stripHtmlTags(mDesc[1]) : "Alerta detectada por OWASP ZAP.",
+          recomendacion: mSol ? stripHtmlTags(mSol[1]) : "Revisar configuración del servidor o aplicación web.",
+          uris: urisHtml.length > 0 ? urisHtml : (res.sitios.length > 0 ? [res.sitios[0]] : [ND]),
+          evidencia: urisHtml[0] || res.sitios[0] || ND,
+          origen: "OWASP ZAP"
+        });
+      }
+
+      if (res.alertas.length === 0) {
+        const mdRegex = /(?:^|\n)(?:#{2,4}\s*\[?(High|Medium|Low|Informational|Critical|Crítica|Alta|Media|Baja|Informativa)\]?\s*[:\-]?\s*([^\r\n]+)|(?:Alert|Alerta)\s*:\s*([^\r\n]+)\s*\r?\n(?:Risk|Riesgo|Severity|Severidad)\s*:\s*([^\r\n]+))([\s\S]*?)(?=\n#{2,4}\s|\n(?:Alert|Alerta)\s*:|$)/gi;
+        let mMd;
+        while ((mMd = mdRegex.exec(content)) !== null) {
+          const titulo = (mMd[2] || mMd[3] || "").trim();
+          const sev = mapWebRisk(mMd[1] || mMd[4] || "Media");
+          const cuerpo = mMd[5] || "";
+          const mU = cuerpo.match(/(?:URL|URI)\s*:\s*([^\r\n]+)/i);
+          const mD = cuerpo.match(/(?:Description|Descripción)\s*:\s*([^\r\n]+)/i);
+          const mS = cuerpo.match(/(?:Solution|Solución|Remediation)\s*:\s*([^\r\n]+)/i);
+          const mC = cuerpo.match(/CWE(?:\s*Id)?\s*[:\-]?\s*(?:CWE-)?(\d+)/i);
+          const uVal = mU ? mU[1].trim() : (res.sitios[0] || ND);
+          res.alertas.push({
+            titulo,
+            severidad: sev,
+            confianza: "Media",
+            cwe: mC ? `CWE-${mC[1]}` : ND,
+            descripcion: mD ? mD[1].trim() : stripHtmlTags(cuerpo.substring(0, 350)),
+            recomendacion: mS ? mS[1].trim() : "Aplicar las recomendaciones de seguridad web de OWASP.",
+            uris: [uVal],
+            evidencia: uVal,
+            origen: "OWASP ZAP"
+          });
+        }
+      }
+
+      return res;
+    }
+
+    function parseBurpReport(content, fileName = "") {
+      const res = {
+        herramienta: "Burp Suite",
+        archivo: fileName,
+        version: "Pro / Community",
+        fecha: "",
+        sitios: [],
+        hosts: [],
+        alertas: []
+      };
+
+      const cleanCdata = (s) => String(s || "").trim().replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, "$1");
+
+      // 1. Formato XML de Burp Suite (<issues><issue>)
+      if (content.includes("<issues") && content.includes("<issue>")) {
+        const mVer = content.match(/burpVersion="([^"]+)"/);
+        if (mVer) res.version = mVer[1].trim();
+        const mExp = content.match(/exportTime="([^"]+)"/);
+        if (mExp) res.fecha = mExp[1].trim();
+
+        const issRegex = /<issue>([\s\S]*?)<\/issue>/gi;
+        let mIss;
+        while ((mIss = issRegex.exec(content)) !== null) {
+          const ib = mIss[1];
+          const getTag = (t) => {
+            const m = ib.match(new RegExp(`<${t}(?:\\s+[^>]*)?>([\\s\\S]*?)<\\/${t}>`, "i"));
+            return m ? m[1].trim() : "";
+          };
+          const titulo = stripHtmlTags(cleanCdata(getTag("name")) || "Hallazgo Web Burp Suite");
+          const sev = mapWebRisk(cleanCdata(getTag("severity")));
+          const conf = mapWebConfidence(cleanCdata(getTag("confidence")));
+          const mHostTag = ib.match(/<host(?:\s+ip="([^"]*)")?[^>]*>([\s\S]*?)<\/host>/i);
+          const ipAttr = (mHostTag && mHostTag[1]) ? mHostTag[1].trim() : "";
+          const hostUrl = mHostTag ? cleanCdata(mHostTag[2]) : "";
+          const pathStr = cleanCdata(getTag("path") || getTag("location"));
+
+          const hp = extractHostPortUrl(hostUrl, ipAttr || hostUrl);
+          if (hp.url && !res.sitios.includes(hp.url)) res.sitios.push(hp.url);
+          if (hp.host || ipAttr) {
+            res.hosts.push({
+              host: ipAttr || hp.host,
+              hostname: hp.host !== ipAttr ? hp.host : "",
+              port: hp.port,
+              ssl: hp.ssl,
+              url: hp.url
+            });
+          }
+
+          const fullUri = (hp.url && pathStr.startsWith("/")) ? `${hp.url}${pathStr}` : ((hp.url && pathStr) ? `${hp.url}/${pathStr}` : (hp.url || pathStr || ND));
+          const bg = stripHtmlTags(cleanCdata(getTag("issueBackground")));
+          const det = stripHtmlTags(cleanCdata(getTag("issueDetail")));
+          const remBg = stripHtmlTags(cleanCdata(getTag("remediationBackground")));
+          const remDet = stripHtmlTags(cleanCdata(getTag("remediationDetail")));
+          const vulnCls = cleanCdata(getTag("vulnerabilityClassifications"));
+          const mCwe = vulnCls.match(/CWE-(\d+)/i);
+
+          const descFinal = (det && bg) ? `${det}\n${bg}` : (det || bg || "Vulnerabilidad web identificada por Burp Suite.");
+          const solFinal = (remDet && remBg) ? `${remDet}\n${remBg}` : (remDet || remBg || "Aplicar validación y endurecimiento en la aplicación web.");
+
+          res.alertas.push({
+            titulo,
+            severidad: sev,
+            confianza: conf,
+            cwe: mCwe ? `CWE-${mCwe[1]}` : ND,
+            descripcion: descFinal,
+            recomendacion: solFinal,
+            uris: [fullUri],
+            evidencia: fullUri,
+            origen: "Burp Suite"
+          });
+        }
+        if (res.alertas.length > 0 || res.sitios.length > 0) return res;
+      }
+
+      // 2. Formato HTML o Texto/Markdown de Burp Suite
+      const urlMatches = content.match(/https?:\/\/[^\s"'<>)\]]+/g) || [];
+      for (let uRaw of urlMatches) {
+        const uCand = uRaw.replace(/[.,;:]+$/, "");
+        if (["portswigger.net", "mitre.org", "owasp.org", "w3.org", "cve.org", "github.com"].some(d => uCand.toLowerCase().includes(d))) continue;
+        const hp = extractHostPortUrl(uCand);
+        if (hp.url && !res.sitios.includes(hp.url)) {
+          res.sitios.push(hp.url);
+          if (hp.host) res.hosts.push(hp);
+        }
+      }
+
+      const bRegex = /(?:<h[123][^>]*>([\s\S]*?)<\/h[123]>|(?:Issue|Name|Título|Vulnerabilidad)\s*:\s*([^\r\n]+))[\s\S]*?(?:Severity|Severidad)\s*:\s*(?:<\/b>\s*)?(High|Medium|Low|Information|Informational|Alta|Media|Baja|Informativa)([\s\S]*?)(?=<h[123]|(?:Issue|Name|Título)\s*:|$)/gi;
+      let mB;
+      while ((mB = bRegex.exec(content)) !== null) {
+        const titulo = stripHtmlTags(mB[1] || mB[2] || "Hallazgo Burp Suite");
+        const sev = mapWebRisk(mB[3] || "Media");
+        const cuerpo = mB[4] || "";
+        const mH = cuerpo.match(/Host\s*:\s*(?:<\/?[a-z]+[^>]*>\s*)*(https?:\/\/[^\s<"\r\n]+)/i);
+        const mP = cuerpo.match(/Path\s*:\s*(?:<\/?[a-z]+[^>]*>\s*)*([^\s<"\r\n]+)/i);
+        const mCwe = cuerpo.match(/CWE-(\d+)/i);
+        const uVal = (mH ? mH[1] : (res.sitios[0] || "")) + (mP ? mP[1] : "");
+        res.alertas.push({
+          titulo,
+          severidad: sev,
+          confianza: "Media",
+          cwe: mCwe ? `CWE-${mCwe[1]}` : ND,
+          descripcion: stripHtmlTags(cuerpo.substring(0, 450)) || "Hallazgo detectado mediante Burp Suite.",
+          recomendacion: "Corregir la exposición o validación en la aplicación web según las directrices de OWASP / PortSwigger.",
+          uris: [uVal || ND],
+          evidencia: uVal || ND,
+          origen: "Burp Suite"
+        });
+      }
+
+      return res;
+    }
+
+    function consolidateWebAudit(webScans, fechaRef) {
+      if (!webScans || webScans.length === 0) {
+        return {
+          activo: false,
+          sitios: [],
+          hosts: [],
+          herramientas: [],
+          hallazgosWeb: [],
+          controlesWebSec: null,
+          resumenWeb: ""
+        };
+      }
+
+      const sitios = [];
+      const hosts = [];
+      const herramientas = [];
+      const agrupadas = new Map();
+
+      for (let ws of webScans) {
+        const hNom = ws.herramienta || "Escáner Web";
+        if (!herramientas.includes(hNom)) herramientas.push(hNom);
+        for (let s of (ws.sitios || [])) {
+          if (s && !sitios.includes(s)) sitios.push(s);
+        }
+        for (let hInfo of (ws.hosts || [])) {
+          hosts.push(hInfo);
+        }
+        for (let al of (ws.alertas || [])) {
+          const clave = `${normalizeStr(al.titulo || "alerta")}__${al.severidad || "Media"}`;
+          if (!agrupadas.has(clave)) {
+            agrupadas.set(clave, {
+              titulo: al.titulo || "Alerta Web",
+              severidad: al.severidad || "Media",
+              confianza: al.confianza || "Media",
+              cwe: al.cwe || ND,
+              descripcion: al.descripcion || ND,
+              recomendacion: al.recomendacion || ND,
+              uris: [],
+              evidencias: [],
+              origenes: []
+            });
+          }
+          const item = agrupadas.get(clave);
+          if (item.cwe === ND && al.cwe && al.cwe !== ND) item.cwe = al.cwe;
+          if ((!item.descripcion || item.descripcion === ND) && al.descripcion) item.descripcion = al.descripcion;
+          if ((!item.recomendacion || item.recomendacion === ND) && al.recomendacion) item.recomendacion = al.recomendacion;
+          for (let u of (al.uris || [])) {
+            if (u && !item.uris.includes(u)) item.uris.push(u);
+          }
+          if (al.evidencia && !item.evidencias.includes(al.evidencia)) item.evidencias.push(al.evidencia);
+          const orig = al.origen || hNom;
+          if (!item.origenes.includes(orig)) item.origenes.push(orig);
+        }
+      }
+
+      const ordenSev = { "Crítica": 0, "Alta": 1, "Media": 2, "Baja": 3, "Informativa": 4 };
+      const prioridadSev = { "Crítica": "1", "Alta": "1", "Media": "2", "Baja": "3", "Informativa": "4" };
+      const esfuerzoSev = { "Crítica": "Alto", "Alta": "Medio", "Media": "Bajo", "Baja": "Bajo", "Informativa": "Bajo" };
+
+      const listaAgrupada = Array.from(agrupadas.values()).sort((a, b) => {
+        const diff = (ordenSev[a.severidad] ?? 5) - (ordenSev[b.severidad] ?? 5);
+        if (diff !== 0) return diff;
+        return a.titulo.toLowerCase().localeCompare(b.titulo.toLowerCase());
+      });
+
+      const hallazgosWeb = [];
+      listaAgrupada.forEach((it, index) => {
+        const idx = index + 1;
+        let muestraUris = it.uris.slice(0, 3).join(", ");
+        if (it.uris.length > 3) muestraUris += ` (+${it.uris.length - 3} rutas adicionales)`;
+        const compStr = muestraUris || (sitios.slice(0, 2).join(", ") || "Aplicación Web Auditada");
+        const origStr = it.origenes.join(" + ");
+        const sev = it.severidad;
+        const evidStr = it.evidencias.length > 0 ? it.evidencias.slice(0, 3).join(" | ") : compStr;
+        const descCorta = it.descripcion.length > 750 ? it.descripcion.substring(0, 747) + "..." : it.descripcion;
+        const recCorta = it.recomendacion.length > 600 ? it.recomendacion.substring(0, 597) + "..." : it.recomendacion;
+
+        hallazgosWeb.push({
+          id: `VUL-${String(idx).padStart(2, "0")}`,
+          titulo: it.titulo,
+          cve: it.cwe,
+          componente: compStr,
+          descripcion: descCorta,
+          deteccion: `Auditoría web automatizada/manual con ${origStr} (Confianza: ${it.confianza}).`,
+          evidencia: evidStr,
+          severidad: sev,
+          probabilidad_e_impacto: `Severidad ${sev} / Confianza ${it.confianza} (${it.uris.length} endpoint(s) afectados).`,
+          exploit: ["Crítica", "Alta", "Media"].includes(sev) ? "Vector HTTP/HTTPS directo" : "No aplica / Informativo",
+          estado: "Abierta",
+          recomendacion: recCorta,
+          accion: recCorta ? recCorta.split(/\r?\n/)[0] : `Corregir '${it.titulo}' en la aplicación o servidor web.`,
+          mitigacion: "Aplicar reglas de filtrado en WAF / Proxy inverso o cabeceras de respuesta HTTP.",
+          responsable: "Desarrollo Web / Administración de Sistemas",
+          fecha_limite: fechaRef,
+          esfuerzo: esfuerzoSev[sev] || "Bajo",
+          estado_plan: "Pendiente",
+          prioridad: prioridadSev[sev] || "3"
+        });
+      });
+
+      const herramStr = herramientas.join(" / ");
+      const fugasVer = listaAgrupada.filter(it => ["server leaks", "version information", "x-powered-by", "banner", "information disclosure", "divulgación de versión", "filtra información de versión", "divulga información", "campo \"server\""].some(k => it.titulo.toLowerCase().includes(k))).map(it => it.titulo);
+      const estVer = fugasVer.length > 0 ? "No cumple" : "Cumple";
+      const valVer = fugasVer.length > 0 ? `Expuesta (${fugasVer.slice(0, 2).join(", ")})` : "No se detectan fugas de versión en cabeceras HTTP";
+
+      const usaHttpPlano = sitios.some(s => s.startsWith("http://"));
+      const usaHttps = sitios.some(s => s.startsWith("https://"));
+      const alertasTls = listaAgrupada.filter(it => ["strict-transport-security", "hsts", "ssl", "tls", "cleartext", "https"].some(k => it.titulo.toLowerCase().includes(k))).map(it => it.titulo);
+      let estTls = "Cumple";
+      let valTls = "HTTPS habilitado sin alertas de transporte";
+      if (usaHttpPlano && !usaHttps) {
+        estTls = "No cumple";
+        valTls = `Aplicación servida sobre HTTP sin cifrar (${sitios.slice(0, 2).join(", ")})`;
+      } else if (alertasTls.length > 0) {
+        estTls = "No cumple";
+        valTls = `Deficiencias TLS/HSTS: ${alertasTls.slice(0, 2).join(", ")}`;
+      }
+
+      const alertasHdr = listaAgrupada.filter(it => ["content security policy", "csp", "clickjacking", "x-frame-options", "x-content-type-options", "permissions-policy", "referrer-policy", "header not set", "header missing", "cabecera", "encabezado x-"].some(k => it.titulo.toLowerCase().includes(k))).map(it => it.titulo);
+      const estHdr = alertasHdr.length > 0 ? "No cumple" : "Cumple";
+      const valHdr = alertasHdr.length > 0 ? `Ausentes o incompletas (${alertasHdr.slice(0, 3).join(", ")})` : "Cabeceras CSP, X-Frame-Options y X-Content-Type-Options presentes";
+
+      const alertasCookie = listaAgrupada.filter(it => ["cookie", "httponly", "samesite", "csrf", "cross-site request forgery"].some(k => it.titulo.toLowerCase().includes(k))).map(it => it.titulo);
+      const estCookie = alertasCookie.length > 0 ? "No cumple" : "Cumple";
+      const valCookie = alertasCookie.length > 0 ? `Incumplimientos detectados (${alertasCookie.slice(0, 3).join(", ")})` : "Cookies con atributos seguros y protección Anti-CSRF";
+
+      const alertasInj = listaAgrupada.filter(it => ["sql", "xss", "cross-site scripting", "injection", "inyección", "traversal", "lfi", "rfi", "command", "cors", "cross-domain", "open redirect", "redirección", "directory browsing", "exploración de directorios", "error de aplicación"].some(k => it.titulo.toLowerCase().includes(k))).map(it => it.titulo);
+      const estInj = alertasInj.length > 0 ? "No cumple" : "Cumple";
+      const valInj = alertasInj.length > 0 ? `Exposiciones detectadas (${alertasInj.slice(0, 3).join(", ")})` : "Sin inyecciones, XSS ni exposición de directorios detectada";
+
+      const controlesWebSec = {
+        titulo: `5.6 Seguridad del servidor y aplicación web (${herramStr})`,
+        filas: [
+          ["Versión del servidor y tecnologías ocultas (Server / X-Powered-By)", `Inspección pasiva ${herramStr}`, valVer, estVer],
+          ["HTTPS con TLS 1.2+ y política HSTS activa", `Análisis de transporte ${herramStr}`, valTls, estTls],
+          ["Cabeceras de seguridad (CSP, X-Frame-Options, X-Content-Type-Options)", `Escaneo de cabeceras ${herramStr}`, valHdr, estHdr],
+          ["Seguridad de cookies (HttpOnly, Secure, SameSite) y tokens Anti-CSRF", `Análisis de sesión ${herramStr}`, valCookie, estCookie],
+          ["Protección frente a inyecciones, XSS y mala configuración CORS", `Escaneo activo ${herramStr}`, valInj, estInj]
+        ]
+      };
+
+      const resumenPartes = [];
+      for (let s of ["Crítica", "Alta", "Media", "Baja", "Informativa"]) {
+        const cnt = hallazgosWeb.filter(h => h.severidad === s).length;
+        if (cnt > 0) resumenPartes.push(`${cnt} ${s.toLowerCase()}(s)`);
+      }
+      const sitiosTxt = sitios.length > 0 ? sitios.slice(0, 3).join(", ") : "el servicio web objetivo";
+      const resumenWeb = `En la auditoría de aplicación web realizada mediante ${herramStr} sobre ${sitiosTxt}, se consolidaron ${hallazgosWeb.length} hallazgo(s) únicos (${resumenPartes.length > 0 ? resumenPartes.join(", ") : "0 alertas"}).`;
+
+      return {
+        activo: true,
+        sitios,
+        hosts,
+        herramientas,
+        hallazgosWeb,
+        controlesWebSec,
+        resumenWeb
+      };
+    }
+
     function autoDetectTxtContents(fileName, content) {
       const lowerName = fileName.toLowerCase();
       const detected = { type: "generic", data: {} };
+
+      if (isOwnNetSpectorHtml(fileName, content)) {
+        detected.type = "skip";
+        return detected;
+      }
+
+      if (isZapReport(fileName, content)) {
+        detected.type = "zap";
+        detected.webScan = parseZapReport(content, fileName);
+        return detected;
+      }
+
+      if (isBurpReport(fileName, content)) {
+        detected.type = "burp";
+        detected.webScan = parseBurpReport(content, fileName);
+        return detected;
+      }
+
+      if (lowerName.endsWith(".html") || lowerName.endsWith(".htm") || lowerName.endsWith(".json")) {
+        detected.type = "skip";
+        return detected;
+      }
 
       if (isNetdiscoverFile(fileName, content)) {
         detected.type = "netdiscover";
@@ -1924,12 +2685,27 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
             detected.data.so = `${firstG} (estimado por Nmap)`;
           }
         }
+        const kernMatch = content.match(/OS details:\s*(Linux\s+[\d.X]+[^\r\n]*)/i);
+        if (kernMatch) detected.data.kernel = kernMatch[1].trim();
+        const upMatch = content.match(/Uptime guess:\s*([^\r\n]+)/i);
+        if (upMatch) detected.data.ultimo_arranque = upMatch[1].trim();
         const verMatch = content.match(/Nmap\s+([\d.]+)/);
         detected.data.nmapVer = verMatch ? verMatch[1] : "7.9x";
         const cmdMatch = content.match(/Nmap .* as:\s*([^\r\n]+)/);
         detected.data.nmapCmd = cmdMatch ? cmdMatch[1].trim() : `nmap (${fileName})`;
         const dateMatch = content.match(/Starting Nmap [\d.]+ .* at (\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})/);
         detected.data.nmapDate = dateMatch ? dateMatch[1].trim() : "";
+        return detected;
+      }
+
+      if (lowerName.includes("hydra") || content.toLowerCase().includes("thc-hydra") || content.includes("Hydra v")) {
+        detected.type = "hydra";
+        const mVh = content.match(/Hydra\s+v([\d.]+)/i);
+        detected.data.hydraVer = mVh ? mVh[1] : "9.x";
+        const mFh = content.match(/starting at\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})/i);
+        detected.data.hydraDate = mFh ? mFh[1] : "";
+        const mAtk = content.match(/attacking\s+([^\s\r\n]+)/i);
+        detected.data.hydraTarget = mAtk ? mAtk[1] : fileName;
         return detected;
       }
 
@@ -2247,13 +3023,16 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
       const g = AppState.general;
       const getG = (key, fallback = ND) => (g[key] && g[key].trim()) ? g[key].trim() : fallback;
       const isInfra = AppState.modo === "infra" && AppState.equipos.length > 0;
+      const webC = AppState.webConsolidado || { activo: false };
+      const sitiosW = (webC.sitios || []).slice(0, 3).join(", ");
+      const herramW = (webC.herramientas || []).join(" / ");
 
       const macsTxt = isInfra
         ? `${AppState.resumenRed.macsUnicas || AppState.equipos.length} equipos físicos (MACs únicas)` + (AppState.resumenRed.ipsProxyArp > 0 ? ` / ${AppState.resumenRed.totalEquipos} IPs respondieron por Proxy ARP` : "")
         : "";
       const defaultActivo = isInfra
         ? `Infraestructura de red (${AppState.resumenRed.rango}) — ${macsTxt}`
-        : "Infraestructura Evaluada";
+        : (webC.activo ? `Servidor y Aplicación Web (${sitiosW || "HTTP/HTTPS"})` : "Infraestructura Evaluada");
       const ipsPrincipales = isInfra
         ? AppState.equipos.filter(e => !e.esRangoProxy).slice(0, 6).map(e => e.ip)
         : [];
@@ -2272,31 +3051,56 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
         : [];
       const defaultTipoEq = isInfra
         ? `Infraestructura de red (${uniqueRoles.slice(0, 3).join(", ")})`
-        : "Servidor";
+        : (webC.activo ? "Servidor Web / Aplicación" : "Servidor");
       const defaultFuncion = isInfra
         ? `Pasarela y controladores de red / ${AppState.resumenRed.equiposConPuertos} host(s) con servicios expuestos (${AppState.resumenRed.totalPuertos} puertos abiertos)`
-        : "Servidor de infraestructura";
+        : (webC.activo ? `Servicio y aplicación web auditada con ${herramW} (${sitiosW || "HTTP/HTTPS"})` : "Servidor de infraestructura");
       const defaultTipoAnalisis = isInfra
         ? "Caja negra / Escaneo de red local (ARP y TCP)"
         : "Caja blanca";
-      const defaultResumen = isInfra
+      let defaultResumen = isInfra
         ? `Auditoría técnica de red sobre el segmento ${AppState.resumenRed.rango}. Aunque los barridos iniciales devolvieron ${AppState.resumenRed.totalEquipos} direcciones IP aparentes, el análisis de capa de enlace (MAC OUI) demostró la existencia de ${AppState.resumenRed.macsUnicas || AppState.equipos.length} equipo(s) físico(s) real(es)` + (AppState.resumenRed.ipsProxyArp > 0 ? `, debido a que una misma dirección MAC responde mediante Proxy ARP a ${AppState.resumenRed.ipsProxyArp} direcciones IP adicionales del rango. ` : ". ") + `Se identificaron ${AppState.resumenRed.totalPuertos} puerto(s) abierto(s) distribuidos en ${AppState.resumenRed.equiposConPuertos} equipo(s).`
         : "Informe técnico de auditoría de seguridad conforme a la plantilla oficial de 10 secciones.";
+      if (webC.activo && webC.resumenWeb) {
+        defaultResumen = isInfra
+          ? `${defaultResumen} ${webC.resumenWeb}`
+          : `Auditoría técnica de seguridad del sistema y de su aplicación web expuesta (${sitiosW || "HTTP/HTTPS"}). ${webC.resumenWeb}`;
+      }
 
       const fechaDoc = getG("fecha", "26/10/2026");
 
-      // Actualizar controles y hallazgos dinámicos si estamos en modo infra sin archivos manuales
+      // Actualizar controles y hallazgos dinámicos (integrando OWASP ZAP, Burp Suite e Infraestructura)
       if (AppState.files && !AppState.files.has("controles.txt")) {
         if (isInfra) {
           const autoInfra = buildInfraControlesAndHallazgos(AppState.equipos, AppState.inventarioInfra, AppState.resumenRed, fechaDoc);
-          AppState.controles = autoInfra.controlesInfra;
+          AppState.controles = [...autoInfra.controlesInfra];
+          if (webC.activo && webC.controlesWebSec) {
+            AppState.controles.push({
+              titulo: `5.4 Seguridad del servidor y aplicación web (${herramW})`,
+              filas: webC.controlesWebSec.filas
+            });
+          }
           if (!AppState.files.has("hallazgos.txt")) {
-            AppState.hallazgos = autoInfra.hallazgosInfra;
+            const combined = [...autoInfra.hallazgosInfra, ...(webC.hallazgosWeb || [])];
+            combined.forEach((h, i) => { h.id = `VUL-${String(i + 1).padStart(2, "0")}`; });
+            AppState.hallazgos = combined;
           }
         } else {
-          AppState.controles = parseControles(GENERIC_CONTROLES);
+          const baseCtrl = parseControles(GENERIC_CONTROLES);
+          if (webC.activo && webC.controlesWebSec) {
+            let replaced = false;
+            for (let i = 0; i < baseCtrl.length; i++) {
+              if (baseCtrl[i].titulo.startsWith("5.6")) {
+                baseCtrl[i] = webC.controlesWebSec;
+                replaced = true;
+                break;
+              }
+            }
+            if (!replaced) baseCtrl.push(webC.controlesWebSec);
+          }
+          AppState.controles = baseCtrl;
           if (!AppState.files.has("hallazgos.txt")) {
-            AppState.hallazgos = [];
+            AppState.hallazgos = webC.activo ? [...(webC.hallazgosWeb || [])] : [];
           }
         }
       }
@@ -2607,6 +3411,7 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
       const sss = {};
       const extraServicios = {};
       const autoHerramientas = [];
+      const webScans = [];
 
       if (filesMap.has("general.txt")) {
         AppState.general = parseKeyValue(filesMap.get("general.txt"));
@@ -2651,6 +3456,52 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
         }
 
         const auto = autoDetectTxtContents(fName, content);
+        if (auto.type === "skip") {
+          continue;
+        }
+
+        if (auto.type === "zap" || auto.type === "burp") {
+          const ws = auto.webScan;
+          webScans.push(ws);
+          const sitiosStr = (ws.sitios && ws.sitios.length > 0) ? ws.sitios.slice(0, 2).join(", ") : fName;
+          const isZap = auto.type === "zap";
+          autoHerramientas.push([
+            isZap ? "OWASP ZAP (ZAPROXY)" : "Burp Suite",
+            ws.version || (isZap ? "2.x" : "Pro / Community"),
+            isZap ? `Auditoría de vulnerabilidades web (${ws.alertas.length} alerta(s))` : `Escaneo y análisis de seguridad web (${ws.alertas.length} hallazgo(s))`,
+            `${isZap ? "ZAP Scan" : "Burp Scanner"} -> ${sitiosStr} (${fName})`,
+            ws.fecha || nowStr
+          ]);
+
+          for (let hW of (ws.hosts || [])) {
+            const pNum = parseInt(hW.port || 80, 10);
+            const srvName = (hW.ssl || pNum === 443 || pNum === 8443) ? "https" : "http";
+            const verW = `Aplicación Web (${hW.url || hW.host})`;
+            const pKey = `${pNum}/tcp`;
+            if (!nmaps[pKey]) {
+              nmaps[pKey] = { puerto: pNum, proto: "tcp", servicio: srvName, version: verW };
+            }
+            if (hW.host) {
+              const hKey = hW.host;
+              if (!AppState.general.host) AppState.general.host = hW.hostname || hKey;
+              if (!AppState.general.ip_mac) AppState.general.ip_mac = hKey;
+              if (!nmapsHosts[hKey]) {
+                nmapsHosts[hKey] = { ip: hKey, host: hW.hostname || hKey, mac: "", vendor: "", so: "", ports: {} };
+              }
+              if (!nmapsHosts[hKey].ports[pKey]) {
+                nmapsHosts[hKey].ports[pKey] = { puerto: pNum, proto: "tcp", servicio: srvName, version: verW };
+              }
+            }
+          }
+
+          AppState.anexos.push({
+            nombre: fName,
+            contenido: content,
+            relacionado: `Sección 4, 5.6, 6 y 8 (Auditoría Web ${isZap ? "OWASP ZAP" : "Burp Suite"})`
+          });
+          continue;
+        }
+
         if (auto.type === "netdiscover") {
           if (auto.netdiscover && Object.keys(auto.netdiscover.hosts).length > 0) {
             netdiscovers.push(auto.netdiscover);
@@ -2671,7 +3522,18 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
         }
 
         if (auto.type === "nmap") {
-          Object.assign(nmaps, auto.ports);
+          for (let [pKey, pVal] of Object.entries(auto.ports || {})) {
+            if (!nmaps[pKey]) {
+              nmaps[pKey] = { ...pVal };
+            } else {
+              if (pVal.servicio && (!nmaps[pKey].servicio || nmaps[pKey].servicio === ND)) {
+                nmaps[pKey].servicio = pVal.servicio;
+              }
+              if (pVal.version && (!nmaps[pKey].version || nmaps[pKey].version.startsWith("Aplicación Web"))) {
+                nmaps[pKey].version = pVal.version;
+              }
+            }
+          }
           const mHosts = auto.multiHosts || {};
           for (let [hKey, hInfo] of Object.entries(mHosts)) {
             if (!nmapsHosts[hKey]) {
@@ -2689,7 +3551,16 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
             if (hInfo.mac && !ex.mac) ex.mac = hInfo.mac;
             if (hInfo.vendor && !ex.vendor) ex.vendor = hInfo.vendor;
             if (hInfo.so && !ex.so) ex.so = hInfo.so;
-            Object.assign(ex.ports, hInfo.ports || {});
+            for (let [pK, pV] of Object.entries(hInfo.ports || {})) {
+              if (!ex.ports[pK]) {
+                ex.ports[pK] = { ...pV };
+              } else {
+                if (pV.servicio && !ex.ports[pK].servicio) ex.ports[pK].servicio = pV.servicio;
+                if (pV.version && (!ex.ports[pK].version || ex.ports[pK].version.startsWith("Aplicación Web"))) {
+                  ex.ports[pK].version = pV.version;
+                }
+              }
+            }
           }
 
           autoHerramientas.push([
@@ -2701,10 +3572,24 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
           ]);
 
           if (auto.data.host && !AppState.general.host) AppState.general.host = auto.data.host;
-          if (auto.data.ip && !AppState.general.ip_mac) {
-            AppState.general.ip_mac = auto.data.ip + (auto.data.mac ? ` / ${auto.data.mac}` : "");
+          if (auto.data.ip) {
+            if (auto.data.mac) {
+              AppState.general.ip_mac = `${auto.data.ip} / ${auto.data.mac}`;
+            } else if (!AppState.general.ip_mac) {
+              AppState.general.ip_mac = auto.data.ip;
+            }
           }
           if (auto.data.so && !AppState.general.so) AppState.general.so = auto.data.so;
+          if (auto.data.kernel && !AppState.general.kernel) AppState.general.kernel = auto.data.kernel;
+          if (auto.data.ultimo_arranque && !AppState.general.ultimo_arranque) AppState.general.ultimo_arranque = auto.data.ultimo_arranque;
+        } else if (auto.type === "hydra") {
+          autoHerramientas.push([
+            "THC-Hydra",
+            auto.data.hydraVer || "9.x",
+            "Auditoría de fuerza bruta de credenciales",
+            `hydra -> ${auto.data.hydraTarget} (${fName})`,
+            auto.data.hydraDate || nowStr
+          ]);
         } else if (auto.type === "ss") {
           Object.assign(sss, auto.sockets);
           autoHerramientas.push([
@@ -2738,6 +3623,9 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
         }
         AppState.herramientas = autoHerramientas;
       }
+
+      const fechaRef = AppState.general.fecha || (document.getElementById("rep_fecha") ? document.getElementById("rep_fecha").innerText : "26/10/2026");
+      AppState.webConsolidado = consolidateWebAudit(webScans, fechaRef);
 
       const infraConsolidated = consolidateInfrastructure(netdiscovers, nmapsHosts, sss, extraServicios);
       AppState.equipos = infraConsolidated.equipos;
@@ -2777,7 +3665,7 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
           proceso: ssInfo.proceso || (nmapInfo.servicio ? `${nmapInfo.servicio}/root` : ND),
           acceso: ssInfo.acceso || "Red local",
           necesario: extra.necesario || ND,
-          observaciones: extra.obs || (nmapInfo.version ? `Servicio ${nmapInfo.servicio} versión ${nmapInfo.version}.` : "")
+          observaciones: extra.obs || (nmapInfo.version ? `Servicio ${nmapInfo.servicio} (${nmapInfo.version}).` : "")
         });
       }
 
@@ -2822,6 +3710,11 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
       }, 5000);
     }
 
+    function isSupportedEvidenceExt(fileName) {
+      const lower = String(fileName || "").toLowerCase();
+      return [".txt", ".log", ".out", ".md", ".xml", ".json", ".html", ".htm"].some(ext => lower.endsWith(ext));
+    }
+
     // CARGAR ARCHIVOS DESDE HTML5 FILE API
     async function loadFromFilesList(fileList, folderName = "Carpeta seleccionada") {
       try {
@@ -2831,12 +3724,13 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
 
         for (let i = 0; i < fileList.length; i++) {
           const f = fileList[i];
-          const lower = f.name.toLowerCase();
-          if (lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".out") || lower.endsWith(".md")) {
+          if (isSupportedEvidenceExt(f.name)) {
             validExtCount++;
             try {
               const text = await f.text();
-              filesMap.set(f.name, text);
+              if (!isOwnNetSpectorHtml(f.name, text)) {
+                filesMap.set(f.name, text);
+              }
             } catch(err) {
               console.error("Error leyendo archivo:", f.name, err);
               errorCount++;
@@ -2847,7 +3741,7 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
         document.getElementById("currentFolderName").innerText = folderName;
 
         if (filesMap.size === 0) {
-          showAppNotification("Aviso: No se encontraron archivos de texto compatibles (.txt, .log, .md, .out) en la selección.", "warn");
+          showAppNotification("Aviso: No se encontraron archivos compatibles (.txt, .xml, .json, .html, .log, .md, .out) en la selección.", "warn");
         } else if (errorCount > 0) {
           showAppNotification(`Procesados ${filesMap.size} archivo(s). Hubo error al leer ${errorCount} archivo(s).`, "warn");
         } else {
@@ -2872,11 +3766,12 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
           for await (const entry of dirHandle.values()) {
             if (entry.kind === "file") {
               const file = await entry.getFile();
-              const lower = file.name.toLowerCase();
-              if (lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".out") || lower.endsWith(".md")) {
+              if (isSupportedEvidenceExt(file.name)) {
                 try {
                   const text = await file.text();
-                  filesMap.set(file.name, text);
+                  if (!isOwnNetSpectorHtml(file.name, text)) {
+                    filesMap.set(file.name, text);
+                  }
                 } catch(err) {
                   console.error("Error leyendo archivo:", file.name, err);
                   errorCount++;
@@ -2888,7 +3783,7 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
           document.getElementById("currentFolderName").innerText = dirHandle.name;
 
           if (filesMap.size === 0) {
-            showAppNotification(`Aviso: La carpeta '${dirHandle.name}' no contiene archivos .txt, .log o .md.`, "warn");
+            showAppNotification(`Aviso: La carpeta '${dirHandle.name}' no contiene archivos compatibles (.txt, .xml, .json, .html, .log, .md).`, "warn");
           } else if (errorCount > 0) {
             showAppNotification(`Cargada carpeta '${dirHandle.name}' (${filesMap.size} archivos). Error en ${errorCount} archivo(s).`, "warn");
           } else {
@@ -2939,6 +3834,7 @@ Cabeceras de seguridad (HSTS, CSP, X-FrameOptions) | curl -I https:// | Ausente 
       AppState.inventarioInfra = [];
       AppState.equipos = [];
       AppState.resumenRed = { rango: "Segmento local", subredes: [], totalEquipos: 0, equiposConPuertos: 0, totalPuertos: 0 };
+      AppState.webConsolidado = { activo: false, sitios: [], hosts: [], herramientas: [], hallazgosWeb: [], controlesWebSec: null, resumenWeb: "" };
       AppState.controles = parseControles(GENERIC_CONTROLES);
       AppState.hallazgos = [];
       AppState.herramientas = [];

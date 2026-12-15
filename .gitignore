@@ -45,10 +45,13 @@ venv.bak/
 *.nmap
 *.gnmap
 *.xml
+*.json
 /mi_auditoria/
 /mi_red/
 /informes/
 /auditoria*/
+/audit*/
+/adit*/
 /evidencias*/
 /resultados*/
 /cliente*/

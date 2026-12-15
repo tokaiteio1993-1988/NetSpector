@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-NetSpector - Generador automatizado de informes de auditoría de seguridad y análisis de red.
+NetSpector - Generador automatizado de informes de auditoría de seguridad, red y aplicaciones web.
 Formato oficial conforme a la plantilla de auditoría técnica (Secciones 1 a 10).
-Soporta Modo Equipo Único y Modo Infraestructura (Netdiscover + Nmap por equipos y de red + Topografía).
+Soporta Modo Equipo Único, Modo Infraestructura (Netdiscover + Nmap + Topografía) y Auditoría Web (OWASP ZAP / ZAPROXY y Burp Suite).
 
 USO MEDIANTE PARÁMETROS:
     python netspector.py -d <carpeta> -e <salida.html> -a <auditor> -f -n <nombre_auditoria> -c <codigo_informe> [-m <equipo|infra>]
@@ -23,15 +23,18 @@ PARÁMETROS SOPORTADOS:
 """
 import argparse
 import html
+import json
 import os
 import re
 import subprocess
 import sys
 import unicodedata
+import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 GITHUB_REPO_URL = "https://github.com/tokaiteio1993-1988/NetSpector"
 ND = "No verificado"
 RESERVADOS = {"general.txt", "hallazgos.txt", "controles.txt", "herramientas.txt", "servicios.txt"}
@@ -881,9 +884,874 @@ def clase_estado(e):
     return "badge-nd"
 
 
-# ------------------------------------------------ Auto-detección en ficheros TXT
+# ---------------------------------------- Parseo de Auditoría Web (ZAP y Burp)
+def limpiar_html_tags(texto):
+    """Elimina etiquetas HTML de descripciones/soluciones de ZAP y Burp manteniendo legibilidad."""
+    if not texto:
+        return ""
+    s = str(texto)
+    s = re.sub(r"<\s*(?:br|/p|/div|/li|/tr|/h\d)\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"<\s*li[^>]*>", "• ", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = html.unescape(s)
+    lineas = [re.sub(r"[ \t]+", " ", l).strip() for l in s.splitlines()]
+    lineas_limpias = [l for l in lineas if l]
+    return "\n".join(lineas_limpias).strip()
+
+
+def mapear_riesgo_web(risk_str, risk_code=None):
+    """Normaliza severidades de OWASP ZAP y Burp Suite a la escala oficial de NetSpector."""
+    if risk_code is not None and str(risk_code).strip().isdigit():
+        rc = int(str(risk_code).strip())
+        if rc >= 4:
+            return "Crítica"
+        if rc == 3:
+            return "Alta"
+        if rc == 2:
+            return "Media"
+        if rc == 1:
+            return "Baja"
+        return "Informativa"
+
+    r = (risk_str or "").lower()
+    if "crit" in r or "crít" in r:
+        return "Crítica"
+    if "high" in r or "alta" in r or "alto" in r:
+        return "Alta"
+    if "med" in r:
+        return "Media"
+    if "low" in r or "baja" in r or "bajo" in r:
+        return "Baja"
+    if "info" in r or "falso" in r or "false" in r:
+        return "Informativa"
+    return "Media"
+
+
+def mapear_confianza_web(conf_str):
+    """Normaliza el nivel de confianza de ZAP/Burp."""
+    c = str(conf_str or "").strip().lower()
+    if c in ("3", "high", "certain", "alta", "confirmada"):
+        return "Alta / Confirmada"
+    if c in ("2", "medium", "firm", "media", "firme"):
+        return "Media / Firme"
+    if c in ("1", "low", "tentative", "baja", "tentativa"):
+        return "Baja / Tentativa"
+    return conf_str or "Media"
+
+
+def extraer_host_puerto_url(url_str, default_host="", default_port=None, default_ssl=False):
+    """Extrae (host, puerto, es_ssl, url_base) a partir de una URL o atributos de sitio."""
+    u = (url_str or "").strip()
+    if u.startswith(("http://", "https://")):
+        try:
+            parsed = urllib.parse.urlparse(u)
+            es_ssl = parsed.scheme.lower() == "https"
+            host = parsed.hostname or default_host
+            puerto = parsed.port or default_port or (443 if es_ssl else 80)
+            base_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else u
+            return host, int(puerto), es_ssl, base_url
+        except Exception:
+            pass
+    es_ssl = bool(default_ssl)
+    puerto = int(default_port) if str(default_port or "").isdigit() else (443 if es_ssl else 80)
+    scheme = "https" if es_ssl else "http"
+    host = default_host or u
+    base_url = f"{scheme}://{host}:{puerto}" if host and puerto not in (80, 443) else (f"{scheme}://{host}" if host else "")
+    return host, puerto, es_ssl, base_url
+
+
+def es_html_propio_netspector(nombre, texto):
+    """Evita procesar como evidencia los informes HTML generados por el propio NetSpector."""
+    n = (nombre or "").lower()
+    if n in ("netspector.html", "informe.html", "salida.html") or n.startswith("informe_"):
+        return True
+    if '<header class="brand-bar">' in texto or "NetSpector - Suite" in texto or 'id="reportContent"' in texto:
+        return True
+    return False
+
+
+NOISE_WEB_DOMAINS = (
+    "zaproxy.org",
+    "owasp.org",
+    "mitre.org",
+    "w3.org",
+    "cve.org",
+    "github.com",
+    "checkmarx.com",
+    "portswigger.net",
+    "mozilla.org",
+    "mozilla.com",
+    "firefox.com",
+    "googleapis.com",
+    "gstatic.com",
+    "digicert.com",
+    "letsencrypt.org",
+)
+
+
+def es_reporte_zap(nombre, texto):
+    """Detecta si un archivo (.xml, .json, .html, .md, .txt) es un reporte de OWASP ZAP (ZAPROXY)."""
+    if es_html_propio_netspector(nombre, texto):
+        return False
+    n = (nombre or "").lower()
+    if "zaproxy" in n or "owasp-zap" in n or "owasp_zap" in n or re.search(r"(?:^|[_\-\s])zap\d*(?:[_\-\s.]|$)", n):
+        return True
+    if "<OWASPZAPReport" in texto or '"@programName": "ZAP"' in texto or '"@programName":"ZAP"' in texto:
+        return True
+    if 'class="zap-logo"' in texto or "ZAP Versión:" in texto or "ZAP Version:" in texto or 'class="alerts--site-li"' in texto:
+        return True
+    if "ZAP Scanning Report" in texto or "OWASP ZAP" in texto or ("Checkmarx" in texto and "ZAP" in texto):
+        return True
+    if "<alertitem>" in texto and "<riskcode>" in texto:
+        return True
+    return False
+
+
+def es_reporte_burp(nombre, texto):
+    """Detecta si un archivo (.xml, .html, .txt, .md, .json) es un reporte de Burp Suite."""
+    if es_html_propio_netspector(nombre, texto):
+        return False
+    n = (nombre or "").lower()
+    if "burp" in n:
+        return True
+    if "<issues" in texto and "burpVersion" in texto:
+        return True
+    if "<issue>" in texto and "<issueBackground>" in texto and "<remediationBackground>" in texto:
+        return True
+    if "Burp Suite" in texto and ("Issue background" in texto or "Issue remediation" in texto or "Vulnerability classifications" in texto):
+        return True
+    return False
+
+
+def parse_zap_report(texto, nombre_archivo=""):
+    """
+    Parsea reportes de OWASP ZAP (ZAPROXY) en formato XML, JSON, HTML o Markdown/Texto.
+    Devuelve: {"herramienta": "OWASP ZAP", "version": str, "fecha": str, "sitios": [...], "hosts": [...], "alertas": [...]}
+    """
+    res = {
+        "herramienta": "OWASP ZAP",
+        "archivo": nombre_archivo,
+        "version": "2.x",
+        "fecha": "",
+        "sitios": [],
+        "hosts": [],
+        "alertas": [],
+    }
+
+    txt_strip = (texto or "").lstrip()
+
+    # 1. Formato JSON de ZAP
+    if txt_strip.startswith("{") and ('"@programName"' in texto or '"alerts"' in texto or '"site"' in texto):
+        try:
+            data = json.loads(txt_strip)
+            res["version"] = str(data.get("@version") or data.get("version") or "2.x")
+            res["fecha"] = str(data.get("@generated") or data.get("generated") or "")
+            sites = data.get("site", [])
+            if isinstance(sites, dict):
+                sites = [sites]
+            for st in sites:
+                s_name = st.get("@name") or st.get("name") or ""
+                s_host = st.get("@host") or st.get("host") or ""
+                s_port = st.get("@port") or st.get("port") or ""
+                s_ssl = str(st.get("@ssl") or st.get("ssl") or "").lower() == "true"
+                h_clean, p_clean, ssl_clean, base_u = extraer_host_puerto_url(s_name, s_host, s_port, s_ssl)
+                if base_u and base_u not in res["sitios"]:
+                    res["sitios"].append(base_u)
+                if h_clean:
+                    res["hosts"].append({"host": h_clean, "port": p_clean, "ssl": ssl_clean, "url": base_u})
+
+                for al in st.get("alerts", []):
+                    titulo = (al.get("name") or al.get("alert") or "Alerta Web ZAP").strip()
+                    sev = mapear_riesgo_web(al.get("riskdesc", ""), al.get("riskcode"))
+                    conf = mapear_confianza_web(al.get("confidence"))
+                    cwe_raw = str(al.get("cweid") or "").strip()
+                    cwe = f"CWE-{cwe_raw}" if cwe_raw.isdigit() and int(cwe_raw) > 0 else ND
+                    desc = limpiar_html_tags(al.get("desc") or "")
+                    sol = limpiar_html_tags(al.get("solution") or "")
+                    insts = al.get("instances", [])
+                    if isinstance(insts, dict):
+                        insts = [insts]
+                    uris = []
+                    evids = []
+                    for ins in insts:
+                        u_i = (ins.get("uri") or "").strip()
+                        m_i = (ins.get("method") or "").strip()
+                        prm = (ins.get("param") or "").strip()
+                        ev = (ins.get("evidence") or ins.get("attack") or "").strip()
+                        etiqueta_u = u_i
+                        if m_i:
+                            etiqueta_u = f"{m_i} {etiqueta_u}"
+                        if prm:
+                            etiqueta_u += f" (param: {prm})"
+                        if etiqueta_u and etiqueta_u not in uris:
+                            uris.append(etiqueta_u)
+                        if ev and ev not in evids:
+                            evids.append(ev)
+                    if not uris and base_u:
+                        uris.append(base_u)
+                    res["alertas"].append({
+                        "titulo": titulo,
+                        "severidad": sev,
+                        "confianza": conf,
+                        "cwe": cwe,
+                        "descripcion": desc,
+                        "recomendacion": sol,
+                        "uris": uris,
+                        "evidencia": " | ".join(evids[:3]) if evids else (uris[0] if uris else base_u),
+                        "origen": "OWASP ZAP",
+                    })
+            if res["alertas"] or res["sitios"]:
+                return res
+        except Exception:
+            pass
+
+    # 2. Formato XML de ZAP (<OWASPZAPReport> o <alertitem>)
+    if "<OWASPZAPReport" in texto or "<alertitem>" in texto:
+        m_ver = re.search(r'version="([^"]+)"', texto)
+        if m_ver:
+            res["version"] = m_ver.group(1).strip()
+        m_gen = re.search(r'generated="([^"]+)"', texto)
+        if m_gen:
+            res["fecha"] = m_gen.group(1).strip()
+
+        for m_site in re.finditer(r'<site\b([^>]*)>(.*?)</site>', texto, flags=re.S | re.I):
+            attrs, site_body = m_site.group(1), m_site.group(2)
+            s_name = (re.search(r'name="([^"]*)"', attrs) or [None, ""])[1]
+            s_host = (re.search(r'host="([^"]*)"', attrs) or [None, ""])[1]
+            s_port = (re.search(r'port="([^"]*)"', attrs) or [None, ""])[1]
+            s_ssl = ((re.search(r'ssl="([^"]*)"', attrs) or [None, ""])[1]).lower() == "true"
+            h_clean, p_clean, ssl_clean, base_u = extraer_host_puerto_url(s_name, s_host, s_port, s_ssl)
+            if base_u and base_u not in res["sitios"]:
+                res["sitios"].append(base_u)
+            if h_clean:
+                res["hosts"].append({"host": h_clean, "port": p_clean, "ssl": ssl_clean, "url": base_u})
+
+            for m_al in re.finditer(r'<alertitem>(.*?)</alertitem>', site_body, flags=re.S | re.I):
+                ab = m_al.group(1)
+                get_tag = lambda t: (re.search(rf'<{t}>(.*?)</{t}>', ab, flags=re.S | re.I) or [None, ""])[1].strip()
+                titulo = limpiar_html_tags(get_tag("alert") or get_tag("name") or "Alerta Web ZAP")
+                rcode = get_tag("riskcode")
+                rdesc = limpiar_html_tags(get_tag("riskdesc"))
+                sev = mapear_riesgo_web(rdesc, rcode)
+                conf = mapear_confianza_web(get_tag("confidence"))
+                cwe_raw = get_tag("cweid")
+                cwe = f"CWE-{cwe_raw}" if cwe_raw.isdigit() and int(cwe_raw) > 0 else ND
+                desc = limpiar_html_tags(get_tag("desc"))
+                sol = limpiar_html_tags(get_tag("solution"))
+
+                uris = []
+                evids = []
+                inst_matches = list(re.finditer(r'<instance>(.*?)</instance>', ab, flags=re.S | re.I))
+                if inst_matches:
+                    for m_ins in inst_matches:
+                        ib = m_ins.group(1)
+                        get_itag = lambda t: (re.search(rf'<{t}>(.*?)</{t}>', ib, flags=re.S | re.I) or [None, ""])[1].strip()
+                        u_i = limpiar_html_tags(get_itag("uri"))
+                        m_i = limpiar_html_tags(get_itag("method"))
+                        prm = limpiar_html_tags(get_itag("param"))
+                        ev = limpiar_html_tags(get_itag("evidence") or get_itag("attack"))
+                        etiqueta_u = f"{m_i} {u_i}".strip() if m_i else u_i
+                        if prm:
+                            etiqueta_u += f" (param: {prm})"
+                        if etiqueta_u and etiqueta_u not in uris:
+                            uris.append(etiqueta_u)
+                        if ev and ev not in evids:
+                            evids.append(ev)
+                else:
+                    u_single = limpiar_html_tags(get_tag("uri"))
+                    prm_single = limpiar_html_tags(get_tag("param"))
+                    ev_single = limpiar_html_tags(get_tag("evidence") or get_tag("attack"))
+                    if u_single:
+                        uris.append(f"{u_single} (param: {prm_single})" if prm_single else u_single)
+                    if ev_single:
+                        evids.append(ev_single)
+
+                if not uris and base_u:
+                    uris.append(base_u)
+                res["alertas"].append({
+                    "titulo": titulo,
+                    "severidad": sev,
+                    "confianza": conf,
+                    "cwe": cwe,
+                    "descripcion": desc,
+                    "recomendacion": sol,
+                    "uris": uris,
+                    "evidencia": " | ".join(evids[:3]) if evids else (uris[0] if uris else base_u),
+                    "origen": "OWASP ZAP",
+                })
+        if res["alertas"] or res["sitios"]:
+            return res
+
+    # 3. Formato HTML (ZAP 2.12 - 2.17+ Modern/Original Theme y Clásico) o Markdown / Texto
+    m_ver_html = re.search(r"ZAP\s+(?:Versión|Version)\s*:\s*([\d.]+)", texto, re.I)
+    if m_ver_html:
+        res["version"] = m_ver_html.group(1).strip()
+    m_gen_html = re.search(r"<span>\s*on\s+([^<]+)</span>", texto, re.I)
+    if m_gen_html:
+        res["fecha"] = m_gen_html.group(1).strip()
+
+    # Extraer sitios explícitos de <span class="site">http...</span> ignorando dominios de telemetría del navegador
+    for m_site_span in re.finditer(r'<span\s+class="site">\s*(https?://[^<\s]+)\s*</span>', texto, re.I):
+        u_site = m_site_span.group(1).strip().rstrip(".,;:")
+        if any(dom in u_site.lower() for dom in NOISE_WEB_DOMAINS):
+            continue
+        h_c, p_c, ssl_c, base_u = extraer_host_puerto_url(u_site)
+        if base_u and base_u not in res["sitios"]:
+            res["sitios"].append(base_u)
+            if h_c:
+                res["hosts"].append({"host": h_c, "port": p_c, "ssl": ssl_c, "url": base_u})
+
+    # Mapa de CWE desde el Apéndice (<li id="alert-type-X"> ... CWE ID)
+    appendix_cwe = {}
+    for m_app in re.finditer(r'<li\s+id="(alert-type-\d+)">(.*?)</li>\s*(?=<li\s+id="alert-type-|</ol>)', texto, flags=re.S | re.I):
+        at_id = f"#{m_app.group(1)}"
+        app_body = m_app.group(2)
+        m_cwe_app = re.search(r'CWE\s*ID\s*</th>\s*<td[^>]*>.*?(\d+)', app_body, flags=re.S | re.I)
+        if m_cwe_app:
+            appendix_cwe[at_id] = f"CWE-{m_cwe_app.group(1)}"
+
+    # 3A. Estructura de alertas de ZAP 2.12 - 2.17+ (<section class="alerts" id="alerts"> -> <li id="alerts--risk-X-confidence-Y">)
+    if '<section class="alerts"' in texto or 'id="alerts--risk-' in texto:
+        for m_rc in re.finditer(
+            r'<li\s+id="alerts--risk-(\d+)-confidence-(\d+)">(.*?)(?=<li\s+id="alerts--risk-|</section>|$)',
+            texto,
+            flags=re.S | re.I,
+        ):
+            rcode, ccode, rc_body = m_rc.group(1), m_rc.group(2), m_rc.group(3)
+            m_rl = re.search(r'<span\s+class="risk-level">([^<]+)</span>', rc_body, re.I)
+            m_cl = re.search(r'<span\s+class="confidence-level">([^<]+)</span>', rc_body, re.I)
+            sev = mapear_riesgo_web(m_rl.group(1) if m_rl else "", rcode)
+            conf = mapear_confianza_web(m_cl.group(1) if m_cl else ccode)
+
+            site_blocks = list(re.finditer(r'<li\s+class="alerts--site-li">(.*?)(?=<li\s+class="alerts--site-li">|$)', rc_body, flags=re.S | re.I))
+            if not site_blocks:
+                site_blocks = [re.match(r"(.*)", rc_body, flags=re.S)]
+
+            for m_sb in site_blocks:
+                if not m_sb:
+                    continue
+                sb = m_sb.group(1)
+                m_st = re.search(r'<span\s+class="site">\s*([^<]+)\s*</span>', sb, re.I)
+                site_url = m_st.group(1).strip() if m_st else (res["sitios"][0] if res["sitios"] else "")
+                if site_url and any(dom in site_url.lower() for dom in NOISE_WEB_DOMAINS):
+                    continue
+
+                for m_h5 in re.finditer(
+                    r'<h5>\s*<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>\s*(?:<span>[^<]*</span>)?\s*</h5>(.*?)(?=<h5>|$)',
+                    sb,
+                    flags=re.S | re.I,
+                ):
+                    aref, titulo_raw, inst_block = m_h5.group(1).strip(), m_h5.group(2), m_h5.group(3)
+                    titulo = limpiar_html_tags(titulo_raw)
+                    if not titulo:
+                        continue
+
+                    uris = []
+                    for m_req in re.finditer(r'<span\s+class="request-method-n-url">(.*?)</span>', inst_block, flags=re.S | re.I):
+                        u_req = limpiar_html_tags(m_req.group(1))
+                        if u_req and u_req not in uris:
+                            uris.append(u_req)
+
+                    get_row = lambda label_re: (
+                        re.search(rf'<th[^>]*>\s*(?:{label_re})\s*</th>\s*<td[^>]*>(.*?)</td>', inst_block, flags=re.S | re.I)
+                        or [None, ""]
+                    )[1]
+
+                    desc = limpiar_html_tags(get_row("Alert description|Description|Descripción"))
+                    sol = limpiar_html_tags(get_row("Solution|Solución"))
+                    prm = limpiar_html_tags(get_row("Parameter|Parámetro"))
+                    atk = limpiar_html_tags(get_row("Attack|Ataque"))
+                    evd = limpiar_html_tags(get_row("Evidence|Evidencia"))
+
+                    m_cwe_tag = re.search(r'CWE-(\d+)', inst_block, re.I)
+                    cwe = f"CWE-{m_cwe_tag.group(1)}" if m_cwe_tag else appendix_cwe.get(aref, ND)
+
+                    evid_parts = []
+                    if prm:
+                        evid_parts.append(f"Parámetro: {prm}")
+                    if atk:
+                        evid_parts.append(f"Ataque: {atk}")
+                    if evd:
+                        evid_parts.append(f"Evidencia: {evd}")
+
+                    res["alertas"].append({
+                        "titulo": titulo,
+                        "severidad": sev,
+                        "confianza": conf,
+                        "cwe": cwe,
+                        "descripcion": desc or "Alerta identificada durante el análisis con OWASP ZAP.",
+                        "recomendacion": sol or "Revisar y aplicar las recomendaciones de seguridad web para este control.",
+                        "uris": uris or ([site_url] if site_url else [ND]),
+                        "evidencia": " | ".join(evid_parts) if evid_parts else (uris[0] if uris else (site_url or ND)),
+                        "origen": "OWASP ZAP",
+                    })
+
+        if res["alertas"]:
+            return res
+
+    # 3B. Fallback para tablas resumen HTML de ZAP (<table class="alert-type-counts-table">) si no había sección detallada
+    if not res["alertas"] and 'class="alert-type-counts-table"' in texto:
+        for m_row in re.finditer(
+            r'<th\s+scope="row">\s*<a\s+href="(#alert-type-\d+)">(.*?)</a>\s*</th>\s*<td\s+class="risk-level">(.*?)</td>',
+            texto,
+            flags=re.S | re.I,
+        ):
+            aref, tit_raw, risk_raw = m_row.group(1), m_row.group(2), m_row.group(3)
+            titulo = limpiar_html_tags(tit_raw)
+            sev = mapear_riesgo_web(limpiar_html_tags(risk_raw))
+            res["alertas"].append({
+                "titulo": titulo,
+                "severidad": sev,
+                "confianza": "Media",
+                "cwe": appendix_cwe.get(aref, ND),
+                "descripcion": "Alerta registrada en el resumen de tipos de alerta de OWASP ZAP.",
+                "recomendacion": "Consultar el apéndice de referencias CWE/OWASP y aplicar la mitigación correspondiente.",
+                "uris": res["sitios"][:1] if res["sitios"] else [ND],
+                "evidencia": res["sitios"][0] if res["sitios"] else ND,
+                "origen": "OWASP ZAP",
+            })
+        if res["alertas"]:
+            return res
+
+    # Extraer sitios de URLs genéricas si aún no se habían detectado
+    if not res["sitios"]:
+        for m_u in re.finditer(r'https?://[^\s"\'<>)\]]+', texto):
+            u_cand = m_u.group(0).rstrip(".,;:")
+            if any(dom in u_cand.lower() for dom in NOISE_WEB_DOMAINS):
+                continue
+            h_c, p_c, ssl_c, base_u = extraer_host_puerto_url(u_cand)
+            if base_u and base_u not in res["sitios"]:
+                res["sitios"].append(base_u)
+                if h_c:
+                    res["hosts"].append({"host": h_c, "port": p_c, "ssl": ssl_c, "url": base_u})
+
+    # 3C. Tablas HTML clásicas de ZAP 2.9/2.10 (<th class="risk-...">High</th><th>Alert</th>)
+    for m_tbl in re.finditer(
+        r'<th[^>]*>\s*(High|Medium|Low|Informational|Alto|Medio|Bajo|Informativo)\s*(?:\([^)]*\))?\s*</th>\s*<th[^>]*>(.*?)</th>(.*?)(?=<table|<th[^>]*>\s*(?:High|Medium|Low|Informational|Alto|Medio|Bajo|Informativo)|</body>|$)',
+        texto,
+        flags=re.S | re.I,
+    ):
+        riesgo_raw, titulo_raw, bloque_html = m_tbl.group(1), m_tbl.group(2), m_tbl.group(3)
+        titulo = limpiar_html_tags(titulo_raw)
+        if not titulo or titulo.lower() in ("alert", "alerta", "risk", "riesgo", "number of Offences"):
+            continue
+        sev = mapear_riesgo_web(riesgo_raw)
+        m_desc = re.search(r'(?:Description|Descripción)\s*</t[dh]>\s*<td[^>]*>(.*?)</td>', bloque_html, flags=re.S | re.I)
+        m_sol = re.search(r'(?:Solution|Solución)\s*</t[dh]>\s*<td[^>]*>(.*?)</td>', bloque_html, flags=re.S | re.I)
+        m_cwe = re.search(r'CWE Id\s*</t[dh]>\s*<td[^>]*>\s*(\d+)', bloque_html, flags=re.S | re.I)
+        uris_html = []
+        for m_url_row in re.finditer(r'(?:URL|URI)\s*</t[dh]>\s*<td[^>]*>(.*?)</td>', bloque_html, flags=re.S | re.I):
+            u_clean = limpiar_html_tags(m_url_row.group(1))
+            if u_clean and u_clean not in uris_html:
+                uris_html.append(u_clean)
+        res["alertas"].append({
+            "titulo": titulo,
+            "severidad": sev,
+            "confianza": "Media",
+            "cwe": f"CWE-{m_cwe.group(1)}" if m_cwe else ND,
+            "descripcion": limpiar_html_tags(m_desc.group(1)) if m_desc else "Alerta detectada por OWASP ZAP.",
+            "recomendacion": limpiar_html_tags(m_sol.group(1)) if m_sol else "Revisar configuración del servidor o aplicación web.",
+            "uris": uris_html or (res["sitios"][:1] if res["sitios"] else [ND]),
+            "evidencia": uris_html[0] if uris_html else (res["sitios"][0] if res["sitios"] else ND),
+            "origen": "OWASP ZAP",
+        })
+
+    # Formato Markdown / Texto de ZAP (ej: ### [High] SQL Injection o bloques Alert: / Risk:)
+    if not res["alertas"]:
+        for m_md in re.finditer(
+            r'(?:^|\n)(?:#{2,4}\s*\[?(High|Medium|Low|Informational|Critical|Crítica|Alta|Media|Baja|Informativa)\]?\s*[:\-]?\s*([^\r\n]+)|(?:Alert|Alerta)\s*:\s*([^\r\n]+)\s*\r?\n(?:Risk|Riesgo|Severity|Severidad)\s*:\s*([^\r\n]+))(.*?)(?=\n#{2,4}\s|\n(?:Alert|Alerta)\s*:|$)',
+            texto,
+            flags=re.S | re.I,
+        ):
+            r1, t1, t2, r2, cuerpo = m_md.groups()
+            titulo = (t1 or t2 or "").strip()
+            sev = mapear_riesgo_web(r1 or r2 or "Media")
+            m_u = re.search(r'(?:URL|URI)\s*:\s*([^\r\n]+)', cuerpo, re.I)
+            m_d = re.search(r'(?:Description|Descripción)\s*:\s*([^\r\n]+)', cuerpo, re.I)
+            m_s = re.search(r'(?:Solution|Solución|Remediation)\s*:\s*([^\r\n]+)', cuerpo, re.I)
+            m_c = re.search(r'CWE(?:\s*Id)?\s*[:\-]?\s*(?:CWE-)?(\d+)', cuerpo, re.I)
+            u_val = m_u.group(1).strip() if m_u else (res["sitios"][0] if res["sitios"] else ND)
+            res["alertas"].append({
+                "titulo": titulo,
+                "severidad": sev,
+                "confianza": "Media",
+                "cwe": f"CWE-{m_c.group(1)}" if m_c else ND,
+                "descripcion": m_d.group(1).strip() if m_d else limpiar_html_tags(cuerpo[:350]),
+                "recomendacion": m_s.group(1).strip() if m_s else "Aplicar las recomendaciones de seguridad web de OWASP.",
+                "uris": [u_val],
+                "evidencia": u_val,
+                "origen": "OWASP ZAP",
+            })
+
+    return res
+
+
+def parse_burp_report(texto, nombre_archivo=""):
+    """
+    Parsea reportes de Burp Suite en formato XML (<issues><issue>), HTML o Texto/Markdown.
+    Devuelve: {"herramienta": "Burp Suite", "version": str, "fecha": str, "sitios": [...], "hosts": [...], "alertas": [...]}
+    """
+    res = {
+        "herramienta": "Burp Suite",
+        "archivo": nombre_archivo,
+        "version": "Pro / Community",
+        "fecha": "",
+        "sitios": [],
+        "hosts": [],
+        "alertas": [],
+    }
+
+    # 1. Formato XML de Burp Suite (<issues burpVersion="..." exportTime="...">)
+    if "<issues" in texto and "<issue>" in texto:
+        m_ver = re.search(r'burpVersion="([^"]+)"', texto)
+        if m_ver:
+            res["version"] = m_ver.group(1).strip()
+        m_exp = re.search(r'exportTime="([^"]+)"', texto)
+        if m_exp:
+            res["fecha"] = m_exp.group(1).strip()
+
+        for m_iss in re.finditer(r'<issue>(.*?)</issue>', texto, flags=re.S | re.I):
+            ib = m_iss.group(1)
+            get_tag = lambda t: (re.search(rf'<{t}(?:\s+[^>]*)?>(.*?)</{t}>', ib, flags=re.S | re.I) or [None, ""])[1].strip()
+            clean_cdata = lambda s: re.sub(r'^<!\[CDATA\[(.*?)\]\]>$', r'\1', s.strip(), flags=re.S)
+
+            titulo = limpiar_html_tags(clean_cdata(get_tag("name")) or "Hallazgo Web Burp Suite")
+            sev = mapear_riesgo_web(clean_cdata(get_tag("severity")))
+            conf = mapear_confianza_web(clean_cdata(get_tag("confidence")))
+            m_host_tag = re.search(r'<host(?:\s+ip="([^"]*)")?[^>]*>(.*?)</host>', ib, flags=re.S | re.I)
+            ip_attr = m_host_tag.group(1).strip() if (m_host_tag and m_host_tag.group(1)) else ""
+            host_url = clean_cdata(m_host_tag.group(2)) if m_host_tag else ""
+            path_str = clean_cdata(get_tag("path") or get_tag("location"))
+
+            h_clean, p_clean, ssl_clean, base_u = extraer_host_puerto_url(host_url, ip_attr or host_url)
+            if base_u and base_u not in res["sitios"]:
+                res["sitios"].append(base_u)
+            if h_clean or ip_attr:
+                res["hosts"].append({
+                    "host": ip_attr or h_clean,
+                    "hostname": h_clean if h_clean != ip_attr else "",
+                    "port": p_clean,
+                    "ssl": ssl_clean,
+                    "url": base_u,
+                })
+
+            full_uri = f"{base_u}{path_str}" if base_u and path_str.startswith("/") else (f"{base_u}/{path_str}" if base_u and path_str else (base_u or path_str or ND))
+            bg = limpiar_html_tags(clean_cdata(get_tag("issueBackground")))
+            det = limpiar_html_tags(clean_cdata(get_tag("issueDetail")))
+            rem_bg = limpiar_html_tags(clean_cdata(get_tag("remediationBackground")))
+            rem_det = limpiar_html_tags(clean_cdata(get_tag("remediationDetail")))
+            vuln_cls = clean_cdata(get_tag("vulnerabilityClassifications"))
+            m_cwe = re.search(r'CWE-(\d+)', vuln_cls, re.I)
+
+            desc_final = f"{det}\n{bg}".strip() if det and bg else (det or bg or "Vulnerabilidad web identificada por Burp Suite.")
+            sol_final = f"{rem_det}\n{rem_bg}".strip() if rem_det and rem_bg else (rem_det or rem_bg or "Aplicar validación y endurecimiento en la aplicación web.")
+
+            res["alertas"].append({
+                "titulo": titulo,
+                "severidad": sev,
+                "confianza": conf,
+                "cwe": f"CWE-{m_cwe.group(1)}" if m_cwe else ND,
+                "descripcion": desc_final,
+                "recomendacion": sol_final,
+                "uris": [full_uri],
+                "evidencia": full_uri,
+                "origen": "Burp Suite",
+            })
+        if res["alertas"] or res["sitios"]:
+            return res
+
+    # 2. Formato HTML o Texto/Markdown de Burp Suite
+    for m_u in re.finditer(r'https?://[^\s"\'<>)\]]+', texto):
+        u_cand = m_u.group(0).rstrip(".,;:")
+        if any(dom in u_cand.lower() for dom in ("portswigger.net", "mitre.org", "owasp.org", "w3.org", "cve.org", "github.com")):
+            continue
+        h_c, p_c, ssl_c, base_u = extraer_host_puerto_url(u_cand)
+        if base_u and base_u not in res["sitios"]:
+            res["sitios"].append(base_u)
+            if h_c:
+                res["hosts"].append({"host": h_c, "port": p_c, "ssl": ssl_c, "url": base_u})
+
+    # Bloques de texto/HTML de Burp (Severity: High|Medium|Low|Information ... Host: ... Path: ...)
+    for m_b in re.finditer(
+        r'(?:<h[123][^>]*>(.*?)</h[123]>|(?:Issue|Name|Título|Vulnerabilidad)\s*:\s*([^\r\n]+)).*?Severity\s*:\s*</b>\s*(High|Medium|Low|Information|Informational)|(?:Severity|Severidad)\s*:\s*(High|Medium|Low|Information|Informational|Alta|Media|Baja|Informativa)(.*?)(?=<h[123]|(?:Issue|Name|Título)\s*:|$)',
+        texto,
+        flags=re.S | re.I,
+    ):
+        g = m_b.groups()
+        titulo = limpiar_html_tags(g[0] or g[1] or "Hallazgo Burp Suite")
+        sev = mapear_riesgo_web(g[2] or g[3] or "Media")
+        cuerpo = g[4] or ""
+        m_h = re.search(r'Host\s*:\s*(?:</?[a-z]+[^>]*>\s*)*(https?://[^\s<"\r\n]+)', cuerpo, re.I)
+        m_p = re.search(r'Path\s*:\s*(?:</?[a-z]+[^>]*>\s*)*([^\s<"\r\n]+)', cuerpo, re.I)
+        m_cwe = re.search(r'CWE-(\d+)', cuerpo, re.I)
+        u_val = (m_h.group(1) if m_h else (res["sitios"][0] if res["sitios"] else "")) + (m_p.group(1) if m_p else "")
+        res["alertas"].append({
+            "titulo": titulo,
+            "severidad": sev,
+            "confianza": "Media",
+            "cwe": f"CWE-{m_cwe.group(1)}" if m_cwe else ND,
+            "descripcion": limpiar_html_tags(cuerpo[:450]) or "Hallazgo detectado mediante Burp Suite.",
+            "recomendacion": "Corregir la exposición o validación en la aplicación web según las directrices de OWASP / PortSwigger.",
+            "uris": [u_val or ND],
+            "evidencia": u_val or ND,
+            "origen": "Burp Suite",
+        })
+
+    return res
+
+
+def consolidar_auditoria_web(web_scans, fecha_ref):
+    """
+    Unifica todos los reportes de OWASP ZAP y Burp Suite detectados:
+      - Agrupa y deduplica alertas idénticas que afectan a múltiples URLs/parámetros.
+      - Genera fichas oficiales de vulnerabilidad (Sección 6) y plan de remediación (Sección 8) ordenadas por severidad.
+      - Evalúa automáticamente los controles de seguridad web de la Sección 5.6.
+    """
+    if not web_scans:
+        return {
+            "activo": False,
+            "sitios": [],
+            "hosts": [],
+            "herramientas": [],
+            "hallazgos_web": [],
+            "controles_web_sec": None,
+            "resumen_web": "",
+        }
+
+    sitios = []
+    hosts = []
+    herramientas = []
+    agrupadas = {}
+
+    for ws in web_scans:
+        h_nom = ws.get("herramienta") or "Escáner Web"
+        if h_nom not in herramientas:
+            herramientas.append(h_nom)
+        for s in ws.get("sitios", []):
+            if s and s not in sitios:
+                sitios.append(s)
+        for h_info in ws.get("hosts", []):
+            if h_info not in hosts:
+                hosts.append(h_info)
+        for al in ws.get("alertas", []):
+            clave = (norm(al.get("titulo") or "alerta"), al.get("severidad") or "Media")
+            item = agrupadas.setdefault(clave, {
+                "titulo": al.get("titulo") or "Alerta Web",
+                "severidad": al.get("severidad") or "Media",
+                "confianza": al.get("confianza") or "Media",
+                "cwe": al.get("cwe") or ND,
+                "descripcion": al.get("descripcion") or ND,
+                "recomendacion": al.get("recomendacion") or ND,
+                "uris": [],
+                "evidencias": [],
+                "origenes": [],
+            })
+            if item["cwe"] == ND and al.get("cwe") and al["cwe"] != ND:
+                item["cwe"] = al["cwe"]
+            if (not item["descripcion"] or item["descripcion"] == ND) and al.get("descripcion"):
+                item["descripcion"] = al["descripcion"]
+            if (not item["recomendacion"] or item["recomendacion"] == ND) and al.get("recomendacion"):
+                item["recomendacion"] = al["recomendacion"]
+            for u in al.get("uris", []):
+                if u and u not in item["uris"]:
+                    item["uris"].append(u)
+            ev = al.get("evidencia")
+            if ev and ev not in item["evidencias"]:
+                item["evidencias"].append(ev)
+            orig = al.get("origen") or h_nom
+            if orig not in item["origenes"]:
+                item["origenes"].append(orig)
+
+    orden_sev = {"Crítica": 0, "Alta": 1, "Media": 2, "Baja": 3, "Informativa": 4}
+    prioridad_sev = {"Crítica": "1", "Alta": "1", "Media": "2", "Baja": "3", "Informativa": "4"}
+    esfuerzo_sev = {"Crítica": "Alto", "Alta": "Medio", "Media": "Bajo", "Baja": "Bajo", "Informativa": "Bajo"}
+
+    lista_agrupada = sorted(
+        agrupadas.values(),
+        key=lambda x: (orden_sev.get(x["severidad"], 5), x["titulo"].lower()),
+    )
+
+    hallazgos_web = []
+    for idx, it in enumerate(lista_agrupada, 1):
+        uris_list = it["uris"]
+        muestra_uris = ", ".join(uris_list[:3])
+        if len(uris_list) > 3:
+            muestra_uris += f" (+{len(uris_list) - 3} rutas adicionales)"
+        comp_str = muestra_uris or (", ".join(sitios[:2]) if sitios else "Aplicación Web Auditada")
+        orig_str = " + ".join(it["origenes"])
+        sev = it["severidad"]
+        evid_str = " | ".join(it["evidencias"][:3]) if it["evidencias"] else comp_str
+        desc_corta = it["descripcion"]
+        if len(desc_corta) > 750:
+            desc_corta = desc_corta[:747] + "..."
+        rec_corta = it["recomendacion"]
+        if len(rec_corta) > 600:
+            rec_corta = rec_corta[:597] + "..."
+
+        hallazgos_web.append({
+            "id": f"VUL-{idx:02d}",
+            "titulo": it["titulo"],
+            "cve": it["cwe"],
+            "componente": comp_str,
+            "descripcion": desc_corta,
+            "deteccion": f"Auditoría web automatizada/manual con {orig_str} (Confianza: {it['confianza']}).",
+            "evidencia": evid_str,
+            "severidad": sev,
+            "probabilidad_e_impacto": f"Severidad {sev} / Confianza {it['confianza']} ({len(uris_list)} endpoint(s) afectados).",
+            "exploit": "Vector HTTP/HTTPS directo" if sev in ("Crítica", "Alta", "Media") else "No aplica / Informativo",
+            "estado": "Abierta",
+            "recomendacion": rec_corta,
+            "accion": rec_corta.splitlines()[0] if rec_corta else f"Corregir '{it['titulo']}' en la aplicación o servidor web.",
+            "mitigacion": "Aplicar reglas de filtrado en WAF / Proxy inverso o cabeceras de respuesta HTTP.",
+            "responsable": "Desarrollo Web / Administración de Sistemas",
+            "fecha_limite": fecha_ref,
+            "esfuerzo": esfuerzo_sev.get(sev, "Bajo"),
+            "estado_plan": "Pendiente",
+            "prioridad": prioridad_sev.get(sev, "3"),
+        })
+
+    # Evaluación dinámica de la sección 5.6 (Seguridad del Servidor y Aplicación Web)
+    titulos_lower = [it["titulo"].lower() for it in lista_agrupada]
+    herram_str = " / ".join(herramientas)
+
+    # 1. Ocultación de versión de servidor y tecnologías (Server / X-Powered-By)
+    fugas_ver = [
+        it["titulo"]
+        for it in lista_agrupada
+        if any(
+            k in it["titulo"].lower()
+            for k in (
+                "server leaks",
+                "version information",
+                "x-powered-by",
+                "banner",
+                "information disclosure",
+                "divulgación de versión",
+                "filtra información de versión",
+                "divulga información",
+                "campo \"server\"",
+            )
+        )
+    ]
+    est_ver = "No cumple" if fugas_ver else "Cumple"
+    val_ver = f"Expuesta ({', '.join(fugas_ver[:2])})" if fugas_ver else "No se detectan fugas de versión en cabeceras HTTP"
+
+    # 2. HTTPS / TLS y HSTS
+    usa_http_plano = any(s.startswith("http://") for s in sitios)
+    usa_https = any(s.startswith("https://") for s in sitios)
+    alertas_tls = [
+        it["titulo"]
+        for it in lista_agrupada
+        if any(k in it["titulo"].lower() for k in ("strict-transport-security", "hsts", "ssl", "tls", "cleartext", "https"))
+    ]
+    if usa_http_plano and not usa_https:
+        est_tls = "No cumple"
+        val_tls = f"Aplicación servida sobre HTTP sin cifrar ({', '.join(sitios[:2])})"
+    elif alertas_tls:
+        est_tls = "No cumple"
+        val_tls = f"Deficiencias TLS/HSTS: {', '.join(alertas_tls[:2])}"
+    else:
+        est_tls = "Cumple"
+        val_tls = "HTTPS habilitado sin alertas de transporte"
+
+    # 3. Cabeceras de seguridad HTTP (CSP, X-Frame-Options, X-Content-Type-Options)
+    alertas_hdr = [
+        it["titulo"]
+        for it in lista_agrupada
+        if any(
+            k in it["titulo"].lower()
+            for k in (
+                "content security policy",
+                "csp",
+                "clickjacking",
+                "x-frame-options",
+                "x-content-type-options",
+                "permissions-policy",
+                "referrer-policy",
+                "header not set",
+                "header missing",
+                "cabecera",
+                "encabezado x-",
+            )
+        )
+    ]
+    est_hdr = "No cumple" if alertas_hdr else "Cumple"
+    val_hdr = f"Ausentes o incompletas ({', '.join(alertas_hdr[:3])})" if alertas_hdr else "Cabeceras CSP, X-Frame-Options y X-Content-Type-Options presentes"
+
+    # 4. Cookies seguras y protección Anti-CSRF
+    alertas_cookie_csrf = [
+        it["titulo"]
+        for it in lista_agrupada
+        if any(k in it["titulo"].lower() for k in ("cookie", "httponly", "samesite", "csrf", "cross-site request forgery"))
+    ]
+    est_cookie = "No cumple" if alertas_cookie_csrf else "Cumple"
+    val_cookie = f"Incumplimientos detectados ({', '.join(alertas_cookie_csrf[:3])})" if alertas_cookie_csrf else "Cookies con atributos seguros y protección Anti-CSRF"
+
+    # 5. Inyecciones, XSS, exposición de directorios y control de acceso web
+    alertas_inj = [
+        it["titulo"]
+        for it in lista_agrupada
+        if any(
+            k in it["titulo"].lower()
+            for k in (
+                "sql",
+                "xss",
+                "cross-site scripting",
+                "injection",
+                "inyección",
+                "traversal",
+                "lfi",
+                "rfi",
+                "command",
+                "cors",
+                "cross-domain",
+                "open redirect",
+                "redirección",
+                "directory browsing",
+                "exploración de directorios",
+                "error de aplicación",
+            )
+        )
+    ]
+    est_inj = "No cumple" if alertas_inj else "Cumple"
+    val_inj = f"Exposiciones detectadas ({', '.join(alertas_inj[:3])})" if alertas_inj else "Sin inyecciones, XSS ni exposición de directorios detectada"
+
+    controles_web_sec = {
+        "titulo": f"5.6 Seguridad del servidor y aplicación web ({herram_str})",
+        "filas": [
+            ["Versión del servidor y tecnologías ocultas (Server / X-Powered-By)", f"Inspección pasiva {herram_str}", val_ver, est_ver],
+            ["HTTPS con TLS 1.2+ y política HSTS activa", f"Análisis de transporte {herram_str}", val_tls, est_tls],
+            ["Cabeceras de seguridad (CSP, X-Frame-Options, X-Content-Type-Options)", f"Escaneo de cabeceras {herram_str}", val_hdr, est_hdr],
+            ["Seguridad de cookies (HttpOnly, Secure, SameSite) y tokens Anti-CSRF", f"Análisis de sesión {herram_str}", val_cookie, est_cookie],
+            ["Protección frente a inyecciones, XSS y mala configuración CORS", f"Escaneo activo {herram_str}", val_inj, est_inj],
+        ],
+    }
+
+    conteo_sev = {
+        s: sum(1 for h in hallazgos_web if h["severidad"] == s)
+        for s in ("Crítica", "Alta", "Media", "Baja", "Informativa")
+    }
+    resumen_partes = [f"{v} {k.lower()}(s)" for k, v in conteo_sev.items() if v > 0]
+    sitios_txt = ", ".join(sitios[:3]) if sitios else "el servicio web objetivo"
+    resumen_web = (
+        f"En la auditoría de aplicación web realizada mediante {herram_str} sobre {sitios_txt}, "
+        f"se consolidaron {len(hallazgos_web)} hallazgo(s) únicos ({', '.join(resumen_partes) if resumen_partes else '0 alertas'})."
+    )
+
+    return {
+        "activo": True,
+        "sitios": sitios,
+        "hosts": hosts,
+        "herramientas": herramientas,
+        "hallazgos_web": hallazgos_web,
+        "controles_web_sec": controles_web_sec,
+        "resumen_web": resumen_web,
+    }
+
+
+# ------------------------------------------------ Auto-detección en ficheros
 def autodetectar_ficheros(carpeta, verbose=False):
-    """Escanea la carpeta en busca de evidencias en texto y extrae metadatos (individuales y de infraestructura)."""
+    """Escanea la carpeta en busca de evidencias (Nmap, Netdiscover, SS, OWASP ZAP, Burp Suite, etc.)."""
     info_extra = {}
     nmaps = {}
     sss = {}
@@ -891,6 +1759,7 @@ def autodetectar_ficheros(carpeta, verbose=False):
     netdiscovers = []
     nmaps_hosts = {}
     herram_auto = []
+    web_scans = []
 
     if verbose:
         print(f"[*] [Verbose] Explorando carpeta de evidencias: {carpeta}")
@@ -899,24 +1768,84 @@ def autodetectar_ficheros(carpeta, verbose=False):
         ficheros = sorted(carpeta.iterdir())
     except PermissionError:
         print(f"[!] Error de permisos: No se tiene acceso para listar la carpeta '{carpeta}'.", file=sys.stderr)
-        return info_extra, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto
+        return info_extra, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto, web_scans
     except OSError as e:
         print(f"[!] Error del sistema al acceder a la carpeta '{carpeta}': {e}", file=sys.stderr)
-        return info_extra, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto
+        return info_extra, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto, web_scans
+
+    extensiones_validas = (".txt", ".log", ".md", ".out", ".xml", ".json", ".html", ".htm")
 
     for f in ficheros:
-        if not f.is_file() or f.name.lower() in RESERVADOS or f.suffix.lower() not in (".txt", ".log", ".md", ".out"):
-            continue
-        if f.name.lower() == "informe.html":
+        if not f.is_file() or f.name.lower() in RESERVADOS or f.suffix.lower() not in extensiones_validas:
             continue
 
         txt = leer(f)
-        if not txt:
+        if not txt or es_html_propio_netspector(f.name, txt):
             continue
 
         n = f.name.lower()
         if verbose:
             print(f"    -> Analizando archivo: {f.name} ({len(txt)} caracteres)")
+
+        # 1. Reportes de OWASP ZAP (ZAPROXY)
+        if es_reporte_zap(f.name, txt):
+            zap_data = parse_zap_report(txt, f.name)
+            web_scans.append(zap_data)
+            sitios_str = ", ".join(zap_data["sitios"][:2]) if zap_data["sitios"] else f.name
+            herram_auto.append([
+                "OWASP ZAP (ZAPROXY)",
+                zap_data["version"],
+                f"Auditoría de vulnerabilidades web ({len(zap_data['alertas'])} alerta(s))",
+                f"ZAP Scan -> {sitios_str} ({f.name})",
+                zap_data["fecha"],
+            ])
+            for h_w in zap_data["hosts"]:
+                p_num = int(h_w.get("port") or 80)
+                srv_name = "https" if h_w.get("ssl") or p_num in (443, 8443) else "http"
+                ver_w = f"Aplicación Web ({h_w.get('url') or h_w.get('host')})"
+                nmaps.setdefault((p_num, "tcp"), {"servicio": srv_name, "version": ver_w})
+                if h_w.get("host"):
+                    h_key = h_w["host"]
+                    info_extra.setdefault("host", h_key)
+                    info_extra.setdefault("ip_mac", h_key)
+                    ex_h = nmaps_hosts.setdefault(h_key, {"ip": h_key, "host": h_key, "mac": "", "vendor": "", "so": "", "ports": {}})
+                    ex_h["ports"].setdefault((p_num, "tcp"), {"servicio": srv_name, "version": ver_w})
+            if verbose:
+                print(f"       [+] OWASP ZAP ({f.name}): {len(zap_data['alertas'])} alerta(s) web en {sitios_str}.")
+            anexos.append((f.name, txt, "Sección 4, 5.6, 6 y 8 (Auditoría Web OWASP ZAP)"))
+            continue
+
+        # 2. Reportes de Burp Suite
+        if es_reporte_burp(f.name, txt):
+            burp_data = parse_burp_report(txt, f.name)
+            web_scans.append(burp_data)
+            sitios_str = ", ".join(burp_data["sitios"][:2]) if burp_data["sitios"] else f.name
+            herram_auto.append([
+                "Burp Suite",
+                burp_data["version"],
+                f"Escaneo y análisis de seguridad web ({len(burp_data['alertas'])} hallazgo(s))",
+                f"Burp Scanner -> {sitios_str} ({f.name})",
+                burp_data["fecha"],
+            ])
+            for h_w in burp_data["hosts"]:
+                p_num = int(h_w.get("port") or 80)
+                srv_name = "https" if h_w.get("ssl") or p_num in (443, 8443) else "http"
+                ver_w = f"Aplicación Web ({h_w.get('url') or h_w.get('host')})"
+                nmaps.setdefault((p_num, "tcp"), {"servicio": srv_name, "version": ver_w})
+                if h_w.get("host"):
+                    h_key = h_w["host"]
+                    info_extra.setdefault("host", h_w.get("hostname") or h_key)
+                    info_extra.setdefault("ip_mac", h_key)
+                    ex_h = nmaps_hosts.setdefault(h_key, {"ip": h_key, "host": h_w.get("hostname") or h_key, "mac": "", "vendor": "", "so": "", "ports": {}})
+                    ex_h["ports"].setdefault((p_num, "tcp"), {"servicio": srv_name, "version": ver_w})
+            if verbose:
+                print(f"       [+] Burp Suite ({f.name}): {len(burp_data['alertas'])} hallazgo(s) web en {sitios_str}.")
+            anexos.append((f.name, txt, "Sección 4, 5.6, 6 y 8 (Auditoría Web Burp Suite)"))
+            continue
+
+        # Ignorar otros HTML/XML/JSON que no sean ZAP ni Burp ni Nmap
+        if f.suffix.lower() in (".html", ".htm", ".json"):
+            continue
 
         # Netdiscover / ARP Scan
         if es_netdiscover(f.name, txt):
@@ -939,7 +1868,14 @@ def autodetectar_ficheros(carpeta, verbose=False):
         # Nmap (individual o de red completa)
         if "nmap" in n or "Nmap scan report" in txt or "PORT   STATE SERVICE" in txt:
             detected_ports = parse_nmap(txt)
-            nmaps.update(detected_ports)
+            for p_key, p_val in detected_ports.items():
+                if p_key not in nmaps:
+                    nmaps[p_key] = dict(p_val)
+                else:
+                    if p_val.get("servicio") and (not nmaps[p_key].get("servicio") or nmaps[p_key]["servicio"] == ND):
+                        nmaps[p_key]["servicio"] = p_val["servicio"]
+                    if p_val.get("version") and (not nmaps[p_key].get("version") or nmaps[p_key]["version"].startswith("Aplicación Web")):
+                        nmaps[p_key]["version"] = p_val["version"]
 
             multi_hosts = parse_nmap_multi(txt, f.name)
             for h_key, h_info in multi_hosts.items():
@@ -959,7 +1895,14 @@ def autodetectar_ficheros(carpeta, verbose=False):
                     existing["vendor"] = h_info["vendor"]
                 if h_info.get("so") and not existing["so"]:
                     existing["so"] = h_info["so"]
-                existing["ports"].update(h_info.get("ports", {}))
+                for p_k, p_v in h_info.get("ports", {}).items():
+                    if p_k not in existing["ports"]:
+                        existing["ports"][p_k] = dict(p_v)
+                    else:
+                        if p_v.get("servicio") and not existing["ports"][p_k].get("servicio"):
+                            existing["ports"][p_k]["servicio"] = p_v["servicio"]
+                        if p_v.get("version") and (not existing["ports"][p_k].get("version") or existing["ports"][p_k]["version"].startswith("Aplicación Web")):
+                            existing["ports"][p_k]["version"] = p_v["version"]
 
             m_ver_nmap = re.search(r"Nmap\s+([\d.]+)", txt)
             ver_nmap = m_ver_nmap.group(1) if m_ver_nmap else "7.9x"
@@ -984,7 +1927,10 @@ def autodetectar_ficheros(carpeta, verbose=False):
                 if m_host.group(2) or m_host.group(3):
                     ip = m_host.group(2) or m_host.group(3)
                     m_mac = re.search(r"MAC Address:\s*([0-9A-Fa-f:]+)", txt)
-                    info_extra.setdefault("ip_mac", f"{ip} / {m_mac.group(1)}" if m_mac else ip)
+                    if m_mac:
+                        info_extra["ip_mac"] = f"{ip} / {m_mac.group(1)}"
+                    else:
+                        info_extra.setdefault("ip_mac", ip)
             m_os = re.search(r"(?:OS details|Running|Service Info: OS):\s*([^\r\n]+)", txt)
             if m_os:
                 info_extra.setdefault("so", m_os.group(1).strip())
@@ -993,6 +1939,30 @@ def autodetectar_ficheros(carpeta, verbose=False):
                 if m_os_guess:
                     primer_guess = m_os_guess.group(1).split(",")[0].strip()
                     info_extra.setdefault("so", f"{primer_guess} (estimado por Nmap)")
+            m_kern = re.search(r"OS details:\s*(Linux\s+[\d.X]+[^\r\n]*)", txt, re.I)
+            if m_kern:
+                info_extra.setdefault("kernel", m_kern.group(1).strip())
+            m_up = re.search(r"Uptime guess:\s*([^\r\n]+)", txt, re.I)
+            if m_up:
+                info_extra.setdefault("ultimo_arranque", m_up.group(1).strip())
+
+        # THC-Hydra (fuerza bruta de autenticación)
+        elif "hydra" in n or "thc-hydra" in txt.lower() or "Hydra v" in txt:
+            m_vh = re.search(r"Hydra\s+v([\d.]+)", txt, re.I)
+            ver_h = m_vh.group(1) if m_vh else "9.x"
+            m_fh = re.search(r"starting at\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})", txt, re.I)
+            fecha_h = m_fh.group(1) if m_fh else ""
+            m_atk = re.search(r"attacking\s+([^\s\r\n]+)", txt, re.I)
+            target_h = m_atk.group(1) if m_atk else f.name
+            herram_auto.append([
+                "THC-Hydra",
+                ver_h,
+                "Auditoría de fuerza bruta de credenciales",
+                f"hydra -> {target_h} ({f.name})",
+                fecha_h,
+            ])
+            if verbose:
+                print(f"       [+] Detectado registro de fuerza bruta THC-Hydra en {f.name}.")
 
         # ss / netstat
         elif "ss" in n or "netstat" in n or "Local Address:Port" in txt or ("LISTEN" in txt and "tcp" in txt):
@@ -1029,7 +1999,7 @@ def autodetectar_ficheros(carpeta, verbose=False):
 
         anexos.append((f.name, txt, relacion))
 
-    return info_extra, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto
+    return info_extra, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto, web_scans
 
 
 # ------------------------------------------- Cálculo de código de informe único
@@ -1684,7 +2654,7 @@ def generar_controles_y_hallazgos_infra(equipos, inventario_infra, resumen_red, 
 def generar_html(carpeta, cli_overrides=None, salida_destino=None, verbose=False):
     carpeta = Path(carpeta)
     cli_overrides = cli_overrides or {}
-    auto_info, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto = autodetectar_ficheros(carpeta, verbose=verbose)
+    auto_info, nmaps, sss, anexos, netdiscovers, nmaps_hosts, herram_auto, web_scans = autodetectar_ficheros(carpeta, verbose=verbose)
 
     # 1. Metadatos Generales
     g = {}
@@ -1713,6 +2683,18 @@ def generar_html(carpeta, cli_overrides=None, salida_destino=None, verbose=False
 
     if verbose:
         print(f"[*] [Verbose] Modo de informe activo: {'Infraestructura de Red' if modo_efectivo == 'infra' else 'Equipo Único'} ({len(equipos)} equipo(s) detectados).")
+
+    # Gestión de fecha automática (-f)
+    fecha_actual_dd = datetime.now().strftime("%d/%m/%Y")
+    fecha_actual_iso = datetime.now().strftime("%Y-%m-%d")
+    if cli_overrides.get("fecha"):
+        val_f = cli_overrides["fecha"]
+        g["fecha"] = fecha_actual_dd if val_f == "AUTO" else val_f
+    elif not g.get("fecha"):
+        g["fecha"] = fecha_actual_dd
+
+    # Consolidación de auditoría web (OWASP ZAP / Burp Suite)
+    web_consolidado = consolidar_auditoria_web(web_scans, g["fecha"])
 
     # Si estamos en modo infraestructura, rellenar valores resumen por defecto en Sección 2 y 3 si no estaban en general.txt
     if modo_efectivo == "infra" and equipos:
@@ -1747,6 +2729,21 @@ def generar_html(carpeta, cli_overrides=None, salida_destino=None, verbose=False
             + f"Se identificaron {resumen_red['total_puertos']} puerto(s) abierto(s) distribuidos en {resumen_red['equipos_con_puertos']} equipo(s)."
         )
 
+    # Si hay reportes web (OWASP ZAP / Burp Suite), enriquecer metadatos en Modo Equipo e Infraestructura
+    if web_consolidado["activo"]:
+        sitios_w = ", ".join(web_consolidado["sitios"][:3])
+        herram_w = " / ".join(web_consolidado["herramientas"])
+        if modo_efectivo == "equipo":
+            auto_info["activo"] = f"Servidor y Aplicación Web ({sitios_w})" if sitios_w else "Servidor y Aplicación Web Auditada"
+            auto_info["tipo_de_equipo"] = "Servidor Web / Aplicación"
+            auto_info["funcion"] = f"Servicio y aplicación web auditada con {herram_w} ({sitios_w or 'HTTP/HTTPS'})"
+            auto_info["resumen"] = (
+                f"Auditoría técnica de seguridad del sistema y de su aplicación web expuesta ({sitios_w or 'HTTP/HTTPS'}). "
+                f"{web_consolidado['resumen_web']}"
+            )
+        else:
+            auto_info["resumen"] = f"{auto_info.get('resumen', '')} {web_consolidado['resumen_web']}".strip()
+
     # Completar con auto-detección
     for k, v in auto_info.items():
         if k not in g or not g[k]:
@@ -1758,15 +2755,6 @@ def generar_html(carpeta, cli_overrides=None, salida_destino=None, verbose=False
     if cli_overrides.get("auditor"):
         g["auditor"] = cli_overrides["auditor"]
         g["firma_auditor"] = cli_overrides["auditor"]
-
-    # Gestión de fecha automática (-f)
-    fecha_actual_dd = datetime.now().strftime("%d/%m/%Y")
-    fecha_actual_iso = datetime.now().strftime("%Y-%m-%d")
-    if cli_overrides.get("fecha"):
-        val_f = cli_overrides["fecha"]
-        g["fecha"] = fecha_actual_dd if val_f == "AUTO" else val_f
-    elif not g.get("fecha"):
-        g["fecha"] = fecha_actual_dd
 
     # Gestión de código de informe (-c o auto-incremental AUD-YYYY-MM-DD-0)
     if cli_overrides.get("codigo"):
@@ -1782,7 +2770,7 @@ def generar_html(carpeta, cli_overrides=None, salida_destino=None, verbose=False
         total_inv = len(inventario_infra) if modo_efectivo == "infra" else len(inventario_equipo)
         print(f"[*] [Verbose] Inventario consolidado: {total_inv} servicios/puertos detectados.")
 
-    # 3. Controles y 4. Hallazgos (con generación automática inteligente en modo infraestructura)
+    # 3. Controles y 4. Hallazgos (con integración automática de OWASP ZAP, Burp Suite e Infraestructura)
     controles_infra_auto, hallazgos_infra_auto = generar_controles_y_hallazgos_infra(
         equipos, inventario_infra, resumen_red, g["fecha"]
     )
@@ -1790,16 +2778,31 @@ def generar_html(carpeta, cli_overrides=None, salida_destino=None, verbose=False
     if (carpeta / "controles.txt").exists():
         controles = parse_controles(leer(carpeta / "controles.txt"))
     elif modo_efectivo == "infra":
-        controles = controles_infra_auto
+        controles = list(controles_infra_auto)
+        if web_consolidado["activo"] and web_consolidado["controles_web_sec"]:
+            sec_w = dict(web_consolidado["controles_web_sec"])
+            sec_w["titulo"] = f"5.4 Seguridad del servidor y aplicación web ({' / '.join(web_consolidado['herramientas'])})"
+            controles.append(sec_w)
     else:
         controles = parse_controles(PLANTILLA_CONTROLES_DEFAULT)
+        if web_consolidado["activo"] and web_consolidado["controles_web_sec"]:
+            reemplazado = False
+            for idx_c, sec_c in enumerate(controles):
+                if sec_c["titulo"].startswith("5.6"):
+                    controles[idx_c] = web_consolidado["controles_web_sec"]
+                    reemplazado = True
+                    break
+            if not reemplazado:
+                controles.append(web_consolidado["controles_web_sec"])
 
     if (carpeta / "hallazgos.txt").exists():
         hallazgos = parse_bloques(leer(carpeta / "hallazgos.txt"))
     elif modo_efectivo == "infra":
-        hallazgos = hallazgos_infra_auto
+        hallazgos = list(hallazgos_infra_auto) + list(web_consolidado["hallazgos_web"])
+        for i_h, h_item in enumerate(hallazgos, 1):
+            h_item["id"] = f"VUL-{i_h:02d}"
     else:
-        hallazgos = []
+        hallazgos = list(web_consolidado["hallazgos_web"])
 
     # 5. Herramientas
     herram = parse_tabla(leer(carpeta / "herramientas.txt"), 5) if (carpeta / "herramientas.txt").exists() else herram_auto
