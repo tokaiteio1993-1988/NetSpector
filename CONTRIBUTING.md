@@ -16,7 +16,7 @@ python -m pytest                 # run the tests
 python tools/build_webapp.py     # rebuild NetSpector.html if you touched webapp/ or REPORT_TEXT
 ```
 
-- The web app sources are in `webapp/`. `NetSpector.html` is generated — do not edit it by hand (CI fails if it is out of date).
+- The web app sources are in `webapp/`. `NetSpector.html` is generated — do not edit it by hand (a test fails if it is out of date). Run the tests before every push.
 - When you add a parser to `netspector.py`, port it to `webapp/app_core.js` / `app_web.js` / `app_report.js` so both produce the same report, and add a fixture + test.
 - Bump `VERSION` in `netspector.py` and add an entry to `CHANGELOG.md` for user-visible changes.
 

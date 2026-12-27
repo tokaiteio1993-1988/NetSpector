@@ -6,7 +6,7 @@ The report texts, value labels and version are taken from netspector.py, so the 
 and the web app always produce the same wording in English and Spanish.
 
     python tools/build_webapp.py          # write NetSpector.html
-    python tools/build_webapp.py --check  # exit 1 if NetSpector.html is out of date (used by CI)
+    python tools/build_webapp.py --check  # exit 1 if NetSpector.html is out of date
 """
 import json
 import sys

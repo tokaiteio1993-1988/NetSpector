@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="https://github.com/tokaiteio1993-1988/NetSpector/releases"><img src="https://img.shields.io/badge/version-3.0.0-blue?style=flat-square" alt="Version"></a>
-  <a href="https://github.com/tokaiteio1993-1988/NetSpector/actions/workflows/ci.yml"><img src="https://github.com/tokaiteio1993-1988/NetSpector/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/python-3.8%2B-blue?style=flat-square&logo=python&logoColor=white" alt="Python 3.8+">
   <img src="https://img.shields.io/badge/dependencies-none-success?style=flat-square" alt="No dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License"></a>
@@ -101,7 +100,7 @@ netspector -d FOLDER [-o FILE] [-a AUDITOR] [-t TITLE] [-c CODE] [-D [DATE]] [-m
 | `--json [PATH]` / `--csv [PATH]` | Also export the data as JSON / the findings as CSV (default: next to the HTML). |
 | `--show-secrets` | Show cracked passwords in clear text (masked by default). |
 | `--init` | Create `general.txt`, `controls.txt` and `findings.txt` templates in the folder. |
-| `--no-open` / `--no-survey` | Don't open the browser / skip the feedback prompt (useful in scripts and CI). |
+| `--no-open` / `--no-survey` | Don't open the browser / skip the feedback prompt (useful in scripts). |
 | `-v, --verbose` | Show the analysis step by step. |
 | `--lang en\|es` | Console language for this run. |
 | `--set-lang [en\|es]` | Save the default console language (asks if no value is given). |
@@ -197,8 +196,7 @@ NetSpector/
 ├── tests/                   # pytest suite + synthetic fixtures
 ├── generate_report.py/.bat  # Double-click launchers (Windows .bat falls back to the web app)
 ├── install.sh               # Linux/macOS installer
-├── Logo/                    # Logos and icons
-└── .github/workflows/ci.yml # Tests on Linux and Windows, Python 3.8–3.13
+└── Logo/                    # Logos and icons
 ```
 
 The report texts live in `REPORT_TEXT` inside `netspector.py` (English and Spanish); the web app reuses them at build time, so both always say the same thing. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [CHANGELOG](CHANGELOG.md).

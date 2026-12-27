@@ -12,7 +12,7 @@
 - `--json` and `--csv` exports, `--no-open`, `--no-survey`, `--init` templates for `findings.txt`.
 - Manual findings (`findings.txt`) are merged with the automatic findings (`auto_findings: no` restores the old behaviour).
 - `--update` compares versions and updates with `git pull --ff-only` or a validated atomic download with `.bak` backup.
-- pytest suite with synthetic fixtures and GitHub Actions CI (Linux + Windows, Python 3.8–3.13).
+- pytest suite with synthetic fixtures.
 - `install.sh` installs the Logo folder too (reports keep their logos) and supports `--uninstall --system`.
 
 ### Fixed
