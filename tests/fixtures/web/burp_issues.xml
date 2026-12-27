@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<issues burpVersion="2024.1" exportTime="Sat Jan 10 12:00:00 UTC 2026">
+  <issue>
+    <name>SQL injection</name>
+    <host ip="10.0.0.40">https://web01.lab</host>
+    <path>/search</path>
+    <severity>High</severity>
+    <confidence>Certain</confidence>
+    <issueBackground><![CDATA[<p>SQL injection vulnerabilities arise when user input is used in SQL queries.</p>]]></issueBackground>
+    <remediationBackground><![CDATA[<p>Use parameterized queries.</p>]]></remediationBackground>
+    <vulnerabilityClassifications><![CDATA[<ul><li>CWE-89: SQL Injection</li></ul>]]></vulnerabilityClassifications>
+  </issue>
+</issues>

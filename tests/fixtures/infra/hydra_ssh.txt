@@ -1,0 +1,6 @@
+Hydra v9.5 (c) 2023 by van Hauser/THC & David Maciejak
+Hydra (https://github.com/vanhauser-thc/thc-hydra) starting at 2026-01-10 11:00:00
+[DATA] max 4 tasks per 1 server, overall 4 tasks, 200 login tries (l:2/p:100), ~50 tries per task
+[DATA] attacking ssh://10.0.0.20:22/
+[22][ssh] host: 10.0.0.20   login: admin   password: admin123
+1 of 1 target successfully completed, 1 valid password found

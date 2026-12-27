@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="nmap" args="nmap -sV -oX nmap_web.xml 10.0.0.40" start="1768039200" startstr="Sat Jan 10 10:00:00 2026" version="7.94">
+<host><status state="up"/>
+<address addr="10.0.0.40" addrtype="ipv4"/><address addr="AA:BB:CC:00:00:40" addrtype="mac" vendor="Raspberry Pi"/>
+<hostnames><hostname name="web01.lab" type="PTR"/></hostnames>
+<ports>
+<port protocol="tcp" portid="443"><state state="open"/><service name="http" product="nginx" version="1.18.0" tunnel="ssl"/>
+<script id="ssl-enum-ciphers" output="&#xa;  TLSv1.0: &#xa;    ciphers: &#xa;  least strength: C"/></port>
+<port protocol="tcp" portid="8080"><state state="open"/><service name="http-proxy"/></port>
+<port protocol="tcp" portid="25"><state state="closed"/><service name="smtp"/></port>
+</ports>
+<os><osmatch name="Linux 5.4" accuracy="95"/></os>
+</host>
+</nmaprun>

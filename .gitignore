@@ -1,42 +1,25 @@
-# Byte-compiled / optimized / DLL files
+# Byte-compiled / optimized files
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
-*.so
+.pytest_cache/
 
 # Distribution / packaging
-.Python
 build/
-develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
 
 # Virtual environments
 venv/
 .venv/
 env/
 ENV/
-env.bak/
-venv.bak/
 
-# NetSpector audit output, client evidence folders and generated reports
+# Audit evidence and generated reports: NEVER commit client data.
+# Everything below is ignored except the files the project itself needs.
 *.html
 !NetSpector.html
+!webapp/template.html
 *.pdf
 *.txt
 !requirements.txt
@@ -46,18 +29,26 @@ venv.bak/
 *.gnmap
 *.xml
 *.json
+*.csv
+*.bak
+*.tmp
+/evidence*/
+/reports/
+/audit*/
+/adit*/
+/client*/
+/my_audit*/
 /mi_auditoria/
 /mi_red/
 /informes/
 /auditoria*/
-/audit*/
-/adit*/
 /evidencias*/
 /resultados*/
 /cliente*/
-/salida.html
 /test_*/
-*.tmp
+
+# Synthetic (fake) test evidence shipped with the test suite
+!tests/fixtures/**
 
 # Operating system files
 .DS_Store

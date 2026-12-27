@@ -1,0 +1,13 @@
+ Currently scanning: Finished!   |   Screen View: Unique Hosts
+
+ 12 Captured ARP Req/Rep packets, from 6 hosts.   Total size: 720
+ _____________________________________________________________________________
+   IP            At MAC Address     Count     Len  MAC Vendor / Hostname
+ -----------------------------------------------------------------------------
+ 10.0.0.1        aa:bb:cc:00:00:01      2     120  Ubiquiti Inc
+ 10.0.0.10       aa:bb:cc:00:00:10      2     120  Dell Inc.
+ 10.0.0.20       aa:bb:cc:00:00:20      2     120  VMware, Inc.
+ 10.0.0.30       aa:bb:cc:00:00:01      2     120  Ubiquiti Inc
+ 10.0.0.31       aa:bb:cc:00:00:01      2     120  Ubiquiti Inc
+ 10.0.0.32       aa:bb:cc:00:00:01      2     120  Ubiquiti Inc
+ 10.0.0.255      aa:bb:cc:00:00:01      2     120  Ubiquiti Inc

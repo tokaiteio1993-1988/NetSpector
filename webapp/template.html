@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<!--
+  NetSpector web app - GENERATED FILE, do not edit by hand.
+  Source: webapp/template.html + webapp/*.js + texts from netspector.py
+  Rebuild with: python tools/build_webapp.py
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NetSpector - Security Audit Report Generator</title>
+  <link rel="icon" type="image/png" href="Logo/icon_app_32_dark.png">
+  <meta name="description" content="NetSpector - offline security audit report generator (Nmap, Netdiscover, OWASP ZAP, Burp Suite, THC-Hydra).">
+  <style id="appStyles">
+    :root {
+      --primary: #1b3a5f;
+      --primary-light: #2c5282;
+      --primary-hover: #152e4d;
+      --accent: #2563eb;
+      --bg-page: #f1f5f9;
+      --bg-card: #ffffff;
+      --text-main: #1e293b;
+      --text-muted: #64748b;
+      --border: #cbd5e1;
+      --border-table: #94a3b8;
+      --th-bg: #1b3a5f;
+      --th-text: #ffffff;
+      --td-key-bg: #f8fafc;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --bad: #b91c1c;
+      --bad-bg: #fee2e2;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --nv: #475569;
+      --nv-bg: #f1f5f9;
+      --radius: 8px;
+      --shadow: 0 4px 6px -1px rgba(0,0,0,0.07), 0 2px 4px -2px rgba(0,0,0,0.05);
+    }
+    [data-theme="dark"] {
+      --primary: #0f172a;
+      --primary-light: #1e293b;
+      --primary-hover: #020617;
+      --accent: #38bdf8;
+      --bg-page: #0b1120;
+      --bg-card: #1e293b;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --border: #334155;
+      --border-table: #475569;
+      --th-bg: #0f172a;
+      --th-text: #ffffff;
+      --td-key-bg: #141e33;
+      --ok: #4ade80;
+      --ok-bg: #064e3b;
+      --bad: #f87171;
+      --bad-bg: #7f1d1d;
+      --warn: #fbbf24;
+      --warn-bg: #78350f;
+      --nv: #94a3b8;
+      --nv-bg: #334155;
+      --shadow: 0 4px 6px -1px rgba(0,0,0,0.5);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-page);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+    .survey-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      margin: 30px auto 10px auto;
+      max-width: 900px;
+      box-shadow: var(--shadow);
+      text-align: center;
+      transition: all 0.2s ease;
+    }
+    .survey-header {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      font-size: 16px;
+      margin-bottom: 15px;
+      color: var(--text-main);
+    }
+    .survey-actions {
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .btn-survey-yes {
+      background: var(--ok);
+      color: #fff;
+      padding: 9px 20px;
+      font-size: 14px;
+    }
+    .btn-survey-yes:hover {
+      background: #166534;
+      color: #fff;
+    }
+    .btn-survey-no {
+      background: var(--bg-page);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      padding: 9px 20px;
+      font-size: 14px;
+    }
+    .btn-survey-no:hover {
+      background: var(--bad-bg);
+      color: var(--bad);
+      border-color: var(--bad);
+    }
+    .app-toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 1000;
+      background: var(--primary);
+      color: #fff;
+      padding: 10px 20px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.15);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.3px;
+    }
+    .toolbar-brand-icon {
+      width: 32px;
+      height: 32px;
+      object-fit: contain;
+      border-radius: 50%;
+      background: #0a1118;
+      border: 1.5px solid rgba(255, 255, 255, 0.45);
+      vertical-align: middle;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+      flex-shrink: 0;
+    }
+    .brand-badge {
+      background: rgba(255,255,255,0.18);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #ffffff;
+      color: var(--primary);
+      border: 1px solid transparent;
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+      text-decoration: none;
+    }
+    .btn:hover {
+      background: #f1f5f9;
+      transform: translateY(-1px);
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover {
+      background: #1d4ed8;
+      color: #fff;
+    }
+    .btn-outline {
+      background: transparent;
+      color: #fff;
+      border-color: rgba(255,255,255,0.3);
+    }
+    .btn-outline:hover {
+      background: rgba(255,255,255,0.15);
+      color: #fff;
+    }
+    .btn-success {
+      background: #15803d;
+      color: #fff;
+    }
+    .btn-success:hover {
+      background: #166534;
+      color: #fff;
+    }
+    .dropzone-container {
+      max-width: 900px;
+      margin: 25px auto 15px auto;
+      padding: 0 20px;
+    }
+    .dropzone {
+      border: 2px dashed var(--accent);
+      background: var(--bg-card);
+      border-radius: var(--radius);
+      padding: 30px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      box-shadow: var(--shadow);
+    }
+    .dropzone:hover, .dropzone.dragover {
+      background: rgba(37, 99, 235, 0.05);
+      border-color: #1d4ed8;
+      transform: scale(1.005);
+    }
+    .dropzone-icon {
+      font-size: 40px;
+      margin-bottom: 8px;
+    }
+    .dropzone h2 {
+      margin: 0 0 6px 0;
+      font-size: 18px;
+      color: var(--primary);
+    }
+    [data-theme="dark"] .dropzone h2 { color: var(--accent); }
+    .dropzone p {
+      margin: 0 0 14px 0;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    .dropzone-buttons {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .file-input-hidden {
+      display: none;
+    }
+    .status-bar {
+      max-width: 900px;
+      margin: 0 auto 20px auto;
+      padding: 0 20px;
+    }
+    .status-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 13px;
+      box-shadow: var(--shadow);
+    }
+    .file-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .file-tag {
+      background: var(--bg-page);
+      border: 1px solid var(--border);
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-family: monospace;
+      color: var(--text-muted);
+    }
+    .report-wrapper {
+      max-width: 1050px;
+      margin: 20px auto 60px auto;
+      padding: 0 20px;
+    }
+    .report-sheet {
+      background: var(--bg-card);
+      padding: 45px 55px;
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      border: 1px solid var(--border);
+    }
+    .report-header {
+      margin-bottom: 35px;
+      border-bottom: 2px solid var(--accent);
+      padding-bottom: 20px;
+    }
+    .report-header-flex {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 25px;
+    }
+    .report-header-text {
+      flex: 1;
+    }
+    .report-header-brand {
+      max-width: 220px;
+      max-height: 110px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-report-logo {
+      max-width: 195px;
+      max-height: 95px;
+      object-fit: contain;
+      border-radius: 6px;
+      display: block;
+      transition: transform 0.2s ease;
+    }
+    .brand-report-logo:hover {
+      transform: scale(1.02);
+    }
+    .report-header h1 {
+      margin: 0 0 8px 0;
+      font-size: 26px;
+      color: var(--primary);
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+    [data-theme="dark"] .report-header h1 { color: #60a5fa; }
+    .report-header .subtitle {
+      margin: 0;
+      font-size: 14px;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+    .section {
+      margin-bottom: 36px;
+    }
+    .section-title {
+      color: #1b4478;
+      font-size: 17px;
+      font-weight: 700;
+      margin: 24px 0 12px 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    [data-theme="dark"] .section-title { color: #60a5fa; }
+    .subsection-title {
+      color: #2c5282;
+      font-size: 15px;
+      font-weight: 700;
+      margin: 20px 0 10px 0;
+    }
+    [data-theme="dark"] .subsection-title { color: #93c5fd; }
+    .table-container {
+      width: 100%;
+      overflow-x: auto;
+      margin-bottom: 16px;
+    }
+    table.pdf-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      margin-bottom: 4px;
+      background: var(--bg-card);
+    }
+    table.pdf-table th, table.pdf-table td {
+      border: 1px solid var(--border-table);
+      padding: 8px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    table.pdf-table th {
+      background-color: var(--th-bg);
+      color: var(--th-text);
+      font-weight: 600;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    table.pdf-table td.field-key {
+      width: 32%;
+      font-weight: 600;
+      background-color: var(--td-key-bg);
+      color: var(--text-main);
+    }
+    table.pdf-table td.field-val {
+      color: #1e3a8a;
+      font-weight: 500;
+    }
+    [data-theme="dark"] table.pdf-table td.field-val { color: #93c5fd; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      text-align: center;
+      white-space: nowrap;
+    }
+    .badge-pass { background-color: var(--ok-bg); color: var(--ok); }
+    .badge-fail { background-color: var(--bad-bg); color: var(--bad); }
+    .badge-partial { background-color: var(--warn-bg); color: var(--warn); }
+    .badge-nv { background-color: var(--nv-bg); color: var(--nv); }
+    .badge-critical { background-color: #7f1d1d; color: #ffffff; }
+    .badge-high { background-color: #fee2e2; color: #b91c1c; font-weight: 700; }
+    .badge-medium { background-color: #fef3c7; color: #b45309; }
+    .badge-low { background-color: #dbeafe; color: #1d4ed8; }
+    .badge-info { background-color: #f1f5f9; color: #475569; }
+    .vuln-card {
+      margin-bottom: 22px;
+      border: 1px solid var(--border-table);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .vuln-card table.pdf-table {
+      margin: 0;
+    }
+    .vuln-card table.pdf-table th {
+      background-color: #20456e;
+    }
+    details.annex-details {
+      margin: 10px 0;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-card);
+      overflow: hidden;
+    }
+    details.annex-details summary {
+      padding: 10px 14px;
+      cursor: pointer;
+      font-weight: 600;
+      background: var(--td-key-bg);
+      user-select: none;
+    }
+    details.annex-details pre {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg-page);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      overflow-x: auto;
+      max-height: 400px;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    [contenteditable="true"] {
+      outline: none;
+      transition: background 0.15s ease;
+      min-height: 18px;
+    }
+    [contenteditable="true"]:hover {
+      background: rgba(37, 99, 235, 0.08);
+      border-radius: 3px;
+    }
+    [contenteditable="true"]:focus {
+      background: rgba(37, 99, 235, 0.14);
+      border-radius: 3px;
+      box-shadow: 0 0 0 2px var(--accent);
+    }
+    .edit-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+      font-style: italic;
+    }
+    .app-notification {
+      position: fixed;
+      bottom: 25px;
+      right: 25px;
+      z-index: 9999;
+      padding: 12px 20px;
+      border-radius: 6px;
+      font-size: 13.5px;
+      font-weight: 500;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.25);
+      display: none;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      max-width: 440px;
+    }
+    .app-notification.active {
+      display: block;
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .notif-success { background: #15803d; color: #fff; border: 1px solid #22c55e; }
+    .notif-warn { background: #b45309; color: #fff; border: 1px solid #f59e0b; }
+    .notif-error { background: #b91c1c; color: #fff; border: 1px solid #ef4444; }
+    .notif-info { background: #1e3a8a; color: #fff; border: 1px solid #3b82f6; }
+    .topo-box {
+      margin: 14px 0 22px 0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      background: var(--bg-page);
+    }
+    .topo-kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .topo-kpi {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 6px;
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+    }
+    .topo-kpi-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-muted);
+      font-weight: 700;
+    }
+    .topo-kpi-val {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--primary);
+      margin-top: 2px;
+    }
+    [data-theme="dark"] .topo-kpi-val {
+      color: var(--text-main);
+    }
+    .topo-svg-container {
+      width: 100%;
+      overflow-x: auto;
+      border-radius: 6px;
+    }
+    .svg-bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1; }
+    .svg-card { fill: #ffffff; }
+    .svg-line { stroke: #64748b; }
+    .svg-text-main { fill: #0f172a; }
+    .svg-text-muted { fill: #475569; }
+    [data-theme="dark"] .svg-bg { fill: #0f172a; stroke: #334155; }
+    [data-theme="dark"] .svg-card { fill: #1e293b; }
+    [data-theme="dark"] .svg-line { stroke: #64748b; }
+    [data-theme="dark"] .svg-text-main { fill: #f1f5f9; }
+    [data-theme="dark"] .svg-text-muted { fill: #94a3b8; }
+    @media print {
+      body {
+        background: #ffffff !important;
+        color: #000000 !important;
+        font-size: 11pt !important;
+      }
+      .app-toolbar, .dropzone-container, .status-bar, .edit-hint, .no-print {
+        display: none !important;
+      }
+      .report-wrapper {
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      .report-sheet {
+        box-shadow: none !important;
+        border: none !important;
+        padding: 0 !important;
+      }
+      table.pdf-table {
+        page-break-inside: auto;
+      }
+      tr {
+        page-break-inside: avoid;
+        page-break-after: auto;
+      }
+      th {
+        background-color: #1b3a5f !important;
+        color: #ffffff !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      td.field-key {
+        background-color: #f1f5f9 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .section-title {
+        color: #1b4478 !important;
+        page-break-after: avoid;
+      }
+      .report-header-flex {
+        display: flex !important;
+        justify-content: space-between !important;
+        align-items: center !important;
+        gap: 20px !important;
+      }
+      .report-header-brand {
+        max-width: 190px !important;
+        max-height: 90px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        border: none !important;
+        background: transparent !important;
+      }
+      .brand-report-logo {
+        max-width: 185px !important;
+        max-height: 85px !important;
+        object-fit: contain !important;
+        border: none !important;
+        background: transparent !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .vuln-card, .topo-box {
+        page-break-inside: avoid;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .svg-bg { fill: #f8fafc !important; stroke: #cbd5e1 !important; }
+      .svg-card { fill: #ffffff !important; }
+      .svg-text-main { fill: #0f172a !important; }
+      .svg-text-muted { fill: #475569 !important; }
+      details.annex-details {
+        border-color: #ccc !important;
+      }
+      details.annex-details[open] pre {
+        max-height: none !important;
+      }
+    }
+
+    td.field-val { white-space: pre-wrap; }
+    .mono { font-family: Consolas, monospace; font-size: 12px; }
+    .meta-line { margin: 8px 0 0 0; font-size: 12.5px; color: var(--text-muted); }
+    .section-intro { font-size: 12.5px; color: var(--text-muted); margin: 0 0 10px 0; }
+    nav.toc { border: 1px solid var(--border); border-radius: 6px; padding: 12px 18px; margin: 0 0 28px 0; background: var(--td-key-bg); }
+    nav.toc strong { display: block; margin-bottom: 6px; }
+    nav.toc ol { margin: 0; padding-left: 20px; columns: 2; font-size: 13px; }
+    nav.toc a, table.pdf-table a { color: var(--accent); text-decoration: none; }
+    .sev-bars { max-width: 520px; margin: 10px 0 14px 0; }
+    .sev-bar { display: grid; grid-template-columns: 110px 1fr 40px; gap: 10px; align-items: center; margin: 5px 0; font-size: 12.5px; }
+    .sev-track { background: var(--nv-bg); border-radius: 4px; height: 12px; overflow: hidden; }
+    .sev-fill { height: 100%; border-radius: 4px; }
+    .risk-box { display: inline-block; border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; margin: 6px 0 12px 0; }
+    .notes-box { border: 1px solid var(--border); border-left: 4px solid var(--warn); border-radius: 8px; padding: 16px; background: var(--bg-card); }
+    .notes-box .notes-head { font-size: 12px; font-weight: 700; color: var(--warn); text-transform: uppercase; margin-bottom: 6px; }
+    .notes-box .notes-body { font-size: 13px; line-height: 1.6; white-space: pre-wrap; min-height: 42px; }
+    footer.report-footer { text-align: center; color: var(--text-muted); font-size: 11.5px; margin-top: 30px; }
+    .lang-select { background: transparent; color: inherit; border: 1px solid rgba(255,255,255,0.5); border-radius: 6px; padding: 6px 8px; font-weight: 600; cursor: pointer; }
+    .lang-select option { color: #0f172a; }
+    @media print { nav.toc, footer.report-footer { display: none !important; } .sev-fill, .badge { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <header class="app-toolbar no-print">
+    <div class="brand">
+      <img id="toolbarLogoImg" src="Logo/icon_dark.png" alt="NetSpector" class="toolbar-brand-icon">
+      <span>NetSpector</span>
+      <span class="brand-badge">v/*@@VERSION@@*/</span>
+    </div>
+    <div class="toolbar-actions">
+      <button class="btn btn-primary" id="btnSelectFolder" data-i18n="btn.folder" data-i18n-title="btn.folder.title">Select folder</button>
+      <button class="btn btn-outline" id="btnToggleMode" data-i18n-title="btn.mode.title"><span id="modeLabel">Mode: Auto</span></button>
+      <button class="btn" id="btnSetTodayDate" data-i18n="btn.today" data-i18n-title="btn.today.title">Today's date</button>
+      <select id="langSelect" class="lang-select" data-i18n-title="btn.lang.title" aria-label="Language">
+        <option value="en">EN</option>
+        <option value="es">ES</option>
+      </select>
+      <button class="btn btn-success" id="btnPrintPdf" data-i18n="btn.pdf">Export PDF</button>
+      <button class="btn btn-outline" id="btnDownloadHtml" data-i18n="btn.html" data-i18n-title="btn.html.title">Save HTML</button>
+      <button class="btn btn-outline" id="btnExportJson" data-i18n="btn.json" data-i18n-title="btn.json.title">JSON</button>
+      <button class="btn btn-outline" id="btnExportCsv" data-i18n="btn.csv" data-i18n-title="btn.csv.title">CSV</button>
+      <button class="btn btn-outline" id="btnExportTxt" data-i18n="btn.txt" data-i18n-title="btn.txt.title">general.txt</button>
+      <button class="btn btn-outline" id="btnClearForm" data-i18n="btn.clear">Clear</button>
+      <button class="btn btn-outline" id="btnToggleTheme"><span id="themeLabel">Dark mode</span></button>
+      <a href="https://github.com/tokaiteio1993-1988/NetSpector" target="_blank" rel="noopener noreferrer" class="btn btn-outline">GitHub</a>
+    </div>
+  </header>
+
+  <section class="dropzone-container no-print">
+    <div class="dropzone" id="dropzone">
+      <h2 data-i18n="drop.title">Select or drop your evidence folder here</h2>
+      <p data-i18n="drop.text"></p>
+      <div class="dropzone-buttons">
+        <button class="btn btn-primary" id="btnBrowseFolder" data-i18n="drop.btn.folder">Choose a folder</button>
+        <button class="btn" id="btnBrowseFiles" data-i18n="drop.btn.files">Choose files</button>
+      </div>
+      <input type="file" id="inputFolder" class="file-input-hidden" webkitdirectory directory multiple>
+      <input type="file" id="inputFiles" class="file-input-hidden" multiple accept=".txt,.log,.out,.md,.xml,.json,.html,.htm,.nmap,.gnmap">
+    </div>
+  </section>
+
+  <div class="status-bar no-print" id="statusBar" style="display: none;">
+    <div class="status-card">
+      <div>
+        <strong data-i18n="status.folder">Active folder:</strong> <span id="currentFolderName"></span> ·
+        <span id="filesCountBadge"></span>
+        <div class="file-tags" id="fileTagsList"></div>
+      </div>
+      <button class="btn btn-outline" id="btnReloadFolder" style="color:var(--text-main); border-color:var(--border);" data-i18n="status.reload">Analyze again</button>
+    </div>
+  </div>
+
+  <main class="report-wrapper">
+    <div class="edit-hint no-print" data-i18n="edit.hint"></div>
+    <div class="report-sheet" id="reportContent"></div>
+
+    <div class="survey-card no-print" id="surveyWidget">
+      <div class="survey-header"><strong style="font-size:16px;" data-i18n="survey.q"></strong></div>
+      <div class="survey-actions" id="surveyButtons">
+        <button class="btn btn-survey-yes" id="btnSurveyYes" data-i18n="survey.yes"></button>
+        <button class="btn btn-survey-no" id="btnSurveyNo" data-i18n="survey.no"></button>
+      </div>
+      <div id="surveyFeedbackYes" style="display:none; margin-top:14px; color:var(--ok); font-size:15px; font-weight:600;" data-i18n="survey.thanks"></div>
+      <div id="surveyFeedbackNo" style="display:none; margin-top:14px;">
+        <p style="margin:0 0 6px 0; color:var(--bad); font-weight:600; font-size:15px;" data-i18n="survey.sorry"></p>
+        <p style="margin:0 0 14px 0; font-size:13px; color:var(--text-muted);" data-i18n="survey.sorry2"></p>
+        <a href="https://github.com/tokaiteio1993-1988/NetSpector/issues" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="font-size:13px;" data-i18n="survey.link"></a>
+      </div>
+    </div>
+  </main>
+
+  <script>
+/*@@DATA@@*/
+/*@@APP@@*/
+  </script>
+</body>
+</html>

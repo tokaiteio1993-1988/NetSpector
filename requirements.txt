@@ -1,2 +1,3 @@
-# NetSpector no requiere dependencias externas de terceros.
-# Utiliza exclusivamente la biblioteca estándar de Python 3 (Python >= 3.7 recomendado).
+# NetSpector has no runtime dependencies: it only uses the Python 3.8+ standard library.
+# The line below is only needed to run the test suite (python -m pytest).
+pytest>=7
